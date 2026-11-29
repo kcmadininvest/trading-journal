@@ -130,28 +130,6 @@ const NavigationMenu: React.FC<NavigationMenuProps> = ({
       visible: true,
     },
     {
-      id: 'transactions',
-      label: t('navigation:transactions', { defaultValue: 'Transactions' }),
-      icon: (
-        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-      ),
-      visible: true,
-    },
-    {
-      id: 'trading-activity',
-      label: t('navigation:tradingActivity', { defaultValue: 'Rentabilité activité' }),
-      icon: (
-        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-        </svg>
-      ),
-      visible: true,
-      disabled: isLocked('trading-activity'),
-      badgeText: isLocked('trading-activity') ? premiumBadge : undefined,
-    },
-    {
       id: 'goals',
       label: t('navigation:goals', { defaultValue: 'Objectifs' }),
       icon: (
@@ -211,6 +189,31 @@ const NavigationMenu: React.FC<NavigationMenuProps> = ({
         </svg>
       ),
       visible: true,
+    },
+  ];
+
+  const financeItems: NavItemConfig[] = [
+    {
+      id: 'transactions',
+      label: t('navigation:transactions', { defaultValue: 'Transactions' }),
+      icon: (
+        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      ),
+      visible: true,
+    },
+    {
+      id: 'trading-activity',
+      label: t('navigation:tradingActivity', { defaultValue: 'Rentabilité activité' }),
+      icon: (
+        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+        </svg>
+      ),
+      visible: true,
+      disabled: isLocked('trading-activity'),
+      badgeText: isLocked('trading-activity') ? premiumBadge : undefined,
     },
   ];
 
@@ -309,6 +312,7 @@ const NavigationMenu: React.FC<NavigationMenuProps> = ({
   const menuItems = {
     trading: tradingItems,
     management: managementItems,
+    finance: financeItems,
     strategies: strategiesItems,
     system: systemItems,
   };
@@ -356,6 +360,19 @@ const NavigationMenu: React.FC<NavigationMenuProps> = ({
           icon={
             <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+            </svg>
+          }
+        />
+
+        {/* Finance Group */}
+        <NavGroup
+          label={t('navigation:groups.finance', { defaultValue: 'Finances' })}
+          items={financeItems}
+          currentPage={currentPage}
+          onNavigate={onNavigate}
+          icon={
+            <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           }
         />

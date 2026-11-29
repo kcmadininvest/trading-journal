@@ -26,6 +26,7 @@
   "groups": {
     "trading": "Trading",
     "management": "Management",
+    "finance": "Finance",
     "strategies": "Strategies",
     "system": "System"
   },
