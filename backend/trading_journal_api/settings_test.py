@@ -2,7 +2,16 @@
 Configuration Django pour les tests.
 Utilise PostgreSQL avec le schéma public pour les tests.
 """
+import atexit
+import shutil
+import tempfile
+from pathlib import Path
+
 from .settings import *
+
+# Les tests écrivent des fichiers : jamais dans le MEDIA_ROOT réel, servi par l'application.
+MEDIA_ROOT = Path(tempfile.mkdtemp(prefix='tj-test-media-'))
+atexit.register(shutil.rmtree, MEDIA_ROOT, ignore_errors=True)
 
 # Pour les tests, utiliser le schéma 'public' au lieu de 'trading_journal'
 # Django créera automatiquement une base de test (test_portfolio)

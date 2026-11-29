@@ -8,7 +8,8 @@ from accounts.clone_dataset import (
     clone_user_dataset,
 )
 from accounts.e2e_guard import evaluate_clone_guard
-from accounts.models import LoginHistory, UserPreferences
+from accounts.account_security_crypto import encrypt_totp_secret
+from accounts.models import LoginHistory, TotpDevice, UserPreferences
 from trades.models import TradingAccount
 
 User = get_user_model()
@@ -89,3 +90,19 @@ class CloneDatasetTests(TestCase):
         again = clone_user_dataset(source_username='source-clone', reset=False)
         self.assertEqual(again.pk, target.pk)
         self.assertEqual(again.trading_accounts.count(), 1)
+
+    def test_does_not_copy_two_factor_secrets(self):
+        TotpDevice.objects.create(
+            user=self.source,
+            secret_encrypted=encrypt_totp_secret('JBSWY3DPEHPK3PXP'),
+            enabled=True,
+        )
+
+        target = clone_user_dataset(
+            source_username='source-clone',
+            password='e2e-qualif-pass',
+            reset=True,
+        )
+
+        self.assertFalse(TotpDevice.objects.filter(user=target).exists())
+        self.assertTrue(TotpDevice.objects.filter(user=self.source).exists())
