@@ -14,6 +14,7 @@ export interface User {
   is_active: boolean;
   is_admin: boolean;
   is_regular_user: boolean;
+  email_change_pending?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -302,6 +303,25 @@ class AuthService {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(data.detail || 'Lien invalide ou expiré');
+    }
+    return data.message || '';
+  }
+
+  async confirmEmailChange(token: string): Promise<string> {
+    await this.ensureCsrf();
+    const response = await fetchWithAuth(`${this.BASE_URL}/api/accounts/auth/email-change/confirm/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+      retry: false,
+      baseUrl: this.BASE_URL,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new AuthRequestError(data.detail || 'Lien invalide ou expiré', {
+        status: response.status,
+        wait: typeof data.wait === 'number' ? data.wait : null,
+      });
     }
     return data.message || '';
   }

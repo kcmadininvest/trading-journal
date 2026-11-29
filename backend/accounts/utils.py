@@ -8,15 +8,124 @@ import logging
 from datetime import timedelta
 from typing import Optional
 
-from django.conf import settings
-from django.core.mail import EmailMultiAlternatives, send_mail
-from django.template.loader import render_to_string
+from django.core.mail import send_mail
 from django.utils import timezone
 from django.utils.html import strip_tags
 
+from .email_branding import frontend_base_url, render_email, send_branded_html_email
+from .email_language import (
+    email_template_path,
+    resolve_email_language,
+    to_email_content_language,
+    with_lang_query,
+)
 from .models import EmailActivationToken, PasswordResetToken, User
 
 logger = logging.getLogger(__name__)
+
+ACTIVATION_SUBJECTS = {
+    'fr': 'Activez votre compte K&C Trading Journal',
+    'en': 'Activate your K&C Trading Journal account',
+    'es': 'Activa tu cuenta K&C Trading Journal',
+    'de': 'Aktivieren Sie Ihr K&C Trading Journal Konto',
+    'pt': 'Ative a sua conta K&C Trading Journal',
+}
+
+PASSWORD_RESET_SUBJECTS = {
+    'fr': 'Réinitialisation de votre mot de passe K&C Trading Journal',
+    'en': 'Reset your K&C Trading Journal password',
+    'es': 'Restablece tu contraseña K&C Trading Journal',
+    'de': 'Passwort zurücksetzen — K&C Trading Journal',
+    'pt': 'Redefinição da sua palavra-passe K&C Trading Journal',
+}
+
+TWO_FACTOR_RECOVERY_TEXTS = {
+    'fr': {
+        'subject': 'Récupération 2FA — K&C Trading Journal',
+        'title': 'Récupération de la double authentification',
+        'intro': 'Une demande de désactivation du 2FA a été faite pour votre compte.',
+        'timing': (
+            'Le lien de confirmation ne sera utilisable qu’après une heure, '
+            'et jusqu’à deux heures après cette demande.'
+        ),
+        'confirm_button': 'Désactiver le 2FA',
+        'cancel_intro': 'Si vous n’êtes pas à l’origine de cette demande, annulez-la immédiatement :',
+        'cancel_button': 'Annuler la récupération',
+        'footer': 'Vous pouvez aussi annuler en vous connectant avec un code 2FA valide.',
+        'greeting': 'Bonjour {name},',
+        'link_fallback': 'Si le bouton ne fonctionne pas, copiez et collez ce lien dans votre navigateur :',
+        'rights': 'Tous droits réservés.',
+        'window': 'Disponible à partir de : {usable_from} — Expire à : {expires_at}',
+    },
+    'en': {
+        'subject': '2FA recovery — K&C Trading Journal',
+        'title': 'Two-factor authentication recovery',
+        'intro': 'A request to disable 2FA was made for your account.',
+        'timing': (
+            'The confirmation link can only be used after one hour, '
+            'and up to two hours after this request.'
+        ),
+        'confirm_button': 'Disable 2FA',
+        'cancel_intro': 'If you did not make this request, cancel it immediately:',
+        'cancel_button': 'Cancel recovery',
+        'footer': 'You can also cancel by signing in with a valid 2FA code.',
+        'greeting': 'Hello {name},',
+        'link_fallback': 'If the button does not work, copy and paste this link into your browser:',
+        'rights': 'All rights reserved.',
+        'window': 'Available from: {usable_from} — Expires at: {expires_at}',
+    },
+    'es': {
+        'subject': 'Recuperación 2FA — K&C Trading Journal',
+        'title': 'Recuperación de la doble autenticación',
+        'intro': 'Se ha solicitado desactivar el 2FA de tu cuenta.',
+        'timing': (
+            'El enlace de confirmación solo se podrá usar después de una hora, '
+            'y hasta dos horas después de esta solicitud.'
+        ),
+        'confirm_button': 'Desactivar el 2FA',
+        'cancel_intro': 'Si no has solicitado esto, cancélalo inmediatamente:',
+        'cancel_button': 'Cancelar la recuperación',
+        'footer': 'También puedes cancelar iniciando sesión con un código 2FA válido.',
+        'greeting': 'Hola {name},',
+        'link_fallback': 'Si el botón no funciona, copia y pega este enlace en tu navegador:',
+        'rights': 'Todos los derechos reservados.',
+        'window': 'Disponible desde: {usable_from} — Caduca a: {expires_at}',
+    },
+    'de': {
+        'subject': '2FA-Wiederherstellung — K&C Trading Journal',
+        'title': 'Wiederherstellung der Zwei-Faktor-Authentifizierung',
+        'intro': 'Für Ihr Konto wurde eine Deaktivierung der 2FA angefordert.',
+        'timing': (
+            'Der Bestätigungslink ist erst nach einer Stunde nutzbar '
+            'und bis zu zwei Stunden nach dieser Anfrage.'
+        ),
+        'confirm_button': '2FA deaktivieren',
+        'cancel_intro': 'Wenn Sie diese Anfrage nicht gestellt haben, stornieren Sie sie sofort:',
+        'cancel_button': 'Wiederherstellung abbrechen',
+        'footer': 'Sie können auch abbrechen, indem Sie sich mit einem gültigen 2FA-Code anmelden.',
+        'greeting': 'Hallo {name},',
+        'link_fallback': 'Falls die Schaltfläche nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:',
+        'rights': 'Alle Rechte vorbehalten.',
+        'window': 'Verfügbar ab: {usable_from} — Läuft ab um: {expires_at}',
+    },
+    'pt': {
+        'subject': 'Recuperação 2FA — K&C Trading Journal',
+        'title': 'Recuperação da autenticação de dois fatores',
+        'intro': 'Foi feito um pedido para desativar o 2FA da sua conta.',
+        'timing': (
+            'O link de confirmação só poderá ser usado após uma hora, '
+            'e até duas horas depois deste pedido.'
+        ),
+        'confirm_button': 'Desativar o 2FA',
+        'cancel_intro': 'Se não fez este pedido, cancele-o imediatamente:',
+        'cancel_button': 'Cancelar a recuperação',
+        'footer': 'Também pode cancelar iniciando sessão com um código 2FA válido.',
+        'greeting': 'Olá {name},',
+        'link_fallback': 'Se o botão não funcionar, copie e cole este link no seu navegador:',
+        'rights': 'Todos os direitos reservados.',
+        'window': 'Disponível a partir de: {usable_from} — Expira às: {expires_at}',
+    },
+}
 
 
 def normalize_client_ip(ip: Optional[str]) -> Optional[str]:
@@ -60,71 +169,27 @@ def get_password_reset_generic_message() -> str:
 
 
 def send_activation_email(user: User, activation_token: EmailActivationToken, language: str = None) -> bool:
-    """
-    Envoie un email d'activation à l'utilisateur
-    
-    Args:
-        user: L'utilisateur à qui envoyer l'email
-        activation_token: Le token d'activation
-        language: Langue pour l'email (optionnel, sera détectée depuis les préférences si non fournie)
-    
-    Returns:
-        bool: True si l'email a été envoyé avec succès, False sinon
-    """
+    """Envoie l'email d'activation. `language` doit déjà être résolue (contenu fr/en/es/de/pt)."""
     try:
-        # Récupérer la langue de l'utilisateur
-        if language is None:
-            # Essayer de récupérer depuis les préférences de l'utilisateur
-            try:
-                if hasattr(user, 'preferences') and user.preferences.language:
-                    language = user.preferences.language
-                else:
-                    language = 'fr'  # Par défaut
-            except Exception:
-                language = 'fr'  # Par défaut si erreur
-        
-        # Construire l'URL d'activation
-        frontend_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')
-        activation_url = f"{frontend_url}/activate-account/{activation_token.token}/"
-        
-        # Préparer le contexte pour les templates
-        context = {
-            'user': user,
-            'activation_url': activation_url,
-        }
-        
-        # Sélectionner le template selon la langue
-        template_path = 'emails/activation_email.html'  # Par défaut (français)
-        subject = 'Activez votre compte K&C Trading Journal'  # Par défaut (français)
-        
-        if language == 'es':
-            template_path = 'emails/es/activation_email.html'
-            subject = 'Activa tu cuenta K&C Trading Journal'
-        elif language == 'de':
-            template_path = 'emails/de/activation_email.html'
-            subject = 'Aktivieren Sie Ihr K&C Trading Journal Konto'
-        elif language == 'en':
-            # Si on ajoute l'anglais plus tard, on peut créer emails/en/activation_email.html
-            template_path = 'emails/activation_email.html'
-            subject = 'Activate your K&C Trading Journal account'
-        
-        # Rendre les templates HTML et texte
-        html_content = render_to_string(template_path, context)
-        text_content = strip_tags(html_content)
-        
-        from_email = settings.DEFAULT_FROM_EMAIL
-        to_email = [user.email]
-        
-        # Envoyer l'email
-        msg = EmailMultiAlternatives(subject, text_content, from_email, to_email)
-        msg.attach_alternative(html_content, "text/html")
-        msg.send()
-        
-        logger.info(f"Email d'activation envoyé avec succès à {user.email} (langue: {language})")
+        language = to_email_content_language(language)
+        activation_url = with_lang_query(
+            f"{frontend_base_url()}/activate-account/{activation_token.token}/",
+            language,
+        )
+        context = {'user': user, 'activation_url': activation_url}
+        template_path = email_template_path('activation_email.html', language)
+        subject = ACTIVATION_SUBJECTS[language]
+        html_content = render_email(template_path, context)
+        send_branded_html_email(
+            subject=subject,
+            text_content=strip_tags(html_content),
+            html_content=html_content,
+            to=user.email,
+        )
+        logger.info("Email d'activation envoyé à %s (langue: %s)", user.email, language)
         return True
-        
     except Exception as e:
-        logger.error(f"Erreur lors de l'envoi de l'email d'activation à {user.email}: {str(e)}")
+        logger.error("Erreur envoi email d'activation à %s: %s", user.email, e)
         return False
 
 
@@ -146,17 +211,6 @@ def create_activation_token(user: User) -> EmailActivationToken:
     return token
 
 
-def _resolve_email_language(user: User, language: str = None) -> str:
-    if language:
-        return language
-    try:
-        if hasattr(user, 'preferences') and user.preferences.language:
-            return user.preferences.language
-    except Exception:
-        pass
-    return 'fr'
-
-
 def create_password_reset_token(user: User) -> PasswordResetToken:
     """Invalide les tokens reset non utilisés puis en crée un nouveau (1 h)."""
     PasswordResetToken.objects.filter(user=user, is_used=False).delete()
@@ -168,87 +222,76 @@ def send_password_reset_email(
     reset_token: PasswordResetToken,
     language: str = None,
 ) -> bool:
-    """Envoie l'email de réinitialisation de mot de passe."""
+    """Envoie l'email de réinitialisation. `language` déjà résolue (contenu fr/en/es/de/pt)."""
     try:
-        language = _resolve_email_language(user, language)
-        frontend_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')
-        reset_url = f"{frontend_url}/reset-password/{reset_token.token}/"
-
-        context = {
-            'user': user,
-            'reset_url': reset_url,
-        }
-
-        template_path = 'emails/password_reset_email.html'
-        subject = 'Réinitialisation de votre mot de passe K&C Trading Journal'
-
-        if language == 'es':
-            template_path = 'emails/es/password_reset_email.html'
-            subject = 'Restablece tu contraseña K&C Trading Journal'
-        elif language == 'de':
-            template_path = 'emails/de/password_reset_email.html'
-            subject = 'Passwort zurücksetzen — K&C Trading Journal'
-        elif language == 'en':
-            template_path = 'emails/password_reset_email.html'
-            subject = 'Reset your K&C Trading Journal password'
-
-        html_content = render_to_string(template_path, context)
-        text_content = strip_tags(html_content)
-
-        msg = EmailMultiAlternatives(
-            subject,
-            text_content,
-            settings.DEFAULT_FROM_EMAIL,
-            [user.email],
-        )
-        msg.attach_alternative(html_content, 'text/html')
-        msg.send()
-
-        logger.info(
-            'Email de réinitialisation envoyé à %s (langue: %s)',
-            user.email,
+        language = to_email_content_language(language)
+        reset_url = with_lang_query(
+            f"{frontend_base_url()}/reset-password/{reset_token.token}/",
             language,
         )
+        html_content = render_email(
+            email_template_path('password_reset_email.html', language),
+            {'user': user, 'reset_url': reset_url},
+        )
+        send_branded_html_email(
+            subject=PASSWORD_RESET_SUBJECTS[language],
+            text_content=strip_tags(html_content),
+            html_content=html_content,
+            to=user.email,
+        )
+        logger.info('Email de réinitialisation envoyé à %s (langue: %s)', user.email, language)
         return True
     except Exception as e:
-        logger.error(
-            "Erreur envoi email réinitialisation à %s: %s",
-            user.email,
-            str(e),
-        )
+        logger.error('Erreur envoi email réinitialisation à %s: %s', user.email, e)
         return False
 
 
 def send_two_factor_recovery_email(user: User, recovery, language: str = None) -> bool:
     """E-mail d'alerte + liens confirmer / annuler pour la récupération 2FA."""
     try:
-        language = _resolve_email_language(user, language)
-        frontend_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')
-        confirm_url = f"{frontend_url}/recover-2fa/{recovery.token}/"
-        cancel_url = f"{frontend_url}/cancel-2fa-recovery/{recovery.cancel_token}/"
-        context = {
-            'user': user,
-            'confirm_url': confirm_url,
-            'cancel_url': cancel_url,
-            'usable_from': recovery.usable_from,
-            'expires_at': recovery.expires_at,
-        }
-        template_path = 'emails/two_factor_recovery_email.html'
-        subject = 'Récupération 2FA — K&C Trading Journal'
-        if language == 'en':
-            subject = '2FA recovery — K&C Trading Journal'
-        html_content = render_to_string(template_path, context)
-        text_content = strip_tags(html_content)
-        msg = EmailMultiAlternatives(
-            subject,
-            text_content,
-            settings.DEFAULT_FROM_EMAIL,
-            [user.email],
+        language = to_email_content_language(
+            language
+            or resolve_email_language(user=user, authenticated=True)
         )
-        msg.attach_alternative(html_content, 'text/html')
-        msg.send()
-        logger.info('Email récupération 2FA envoyé à %s', user.email)
+        texts = TWO_FACTOR_RECOVERY_TEXTS[language]
+        base = frontend_base_url()
+        confirm_url = with_lang_query(f"{base}/recover-2fa/{recovery.token}/", language)
+        cancel_url = with_lang_query(
+            f"{base}/cancel-2fa-recovery/{recovery.cancel_token}/",
+            language,
+        )
+        name = user.first_name or user.username
+        html_content = render_email(
+            'emails/email_change.html',
+            {
+                'language': language,
+                'title': texts['title'],
+                'greeting': texts['greeting'].format(name=name),
+                'paragraphs': [
+                    texts['intro'],
+                    texts['timing'],
+                    texts['window'].format(
+                        usable_from=recovery.usable_from,
+                        expires_at=recovery.expires_at,
+                    ),
+                    f"{texts['cancel_intro']} {cancel_url}",
+                ],
+                'action_url': confirm_url,
+                'action_label': texts['confirm_button'],
+                'link_fallback': texts['link_fallback'],
+                'notice': texts['cancel_button'],
+                'footer': texts['footer'],
+                'rights': texts['rights'],
+            },
+        )
+        send_branded_html_email(
+            subject=texts['subject'],
+            text_content=strip_tags(html_content),
+            html_content=html_content,
+            to=user.email,
+        )
+        logger.info('Email récupération 2FA envoyé à %s (langue: %s)', user.email, language)
         return True
     except Exception as e:
-        logger.error('Erreur envoi email récupération 2FA à %s: %s', user.email, str(e))
+        logger.error('Erreur envoi email récupération 2FA à %s: %s', user.email, e)
         return False

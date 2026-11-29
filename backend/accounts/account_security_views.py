@@ -74,6 +74,16 @@ def _require_current_password(user: User, password: str) -> None:
         raise AccountSecurityError('Mot de passe incorrect.', status_code=400, code='bad_password')
 
 
+def _require_second_factor_if_enabled(user: User, code) -> None:
+    """Avec TOTP actif, le mot de passe seul ne suffit pas à modifier les facteurs du compte."""
+    if not totp_enabled(user):
+        return
+    cleaned = (code or '').strip() if isinstance(code, str) else ''
+    if not cleaned:
+        raise AccountSecurityError('Code 2FA requis.', code='totp_code_required')
+    verify_user_second_factor(user, cleaned)
+
+
 def _issue_login_response(user: User, *, method: str, request) -> Response:
     refresh = CustomTokenObtainPairSerializer.get_token(user)
     access = refresh.access_token
@@ -140,6 +150,7 @@ class PasskeyRegisterBeginView(APIView):
     def post(self, request):
         try:
             _require_current_password(request.user, request.data.get('password', ''))
+            _require_second_factor_if_enabled(request.user, request.data.get('code'))
             return Response(begin_registration(request.user, request=request))
         except AccountSecurityError as exc:
             return Response({'detail': exc.message}, status=exc.status_code)
@@ -183,6 +194,7 @@ class PasskeyDeleteView(APIView):
     def post(self, request):
         try:
             _require_current_password(request.user, request.data.get('password', ''))
+            _require_second_factor_if_enabled(request.user, request.data.get('code'))
             pk = request.data.get('passkey_id')
             try:
                 pk_int = int(pk)
@@ -374,8 +386,15 @@ class TwoFactorRecoveryRequestView(APIView):
         user = User.objects.filter(email__iexact=email, is_active=True).first()
         if user and totp_enabled(user):
             try:
+                from .email_language import resolve_email_language
+
                 recovery = create_recovery_request(user)
-                language = request.data.get('language')
+                # Mail de compte : préférence utilisateur (pas la langue navigateur seule)
+                language = resolve_email_language(
+                    request=request,
+                    user=user,
+                    authenticated=True,
+                )
                 send_two_factor_recovery_email(user, recovery, language=language)
             except Exception as exc:
                 logger.error('Erreur récupération 2FA: %s', exc, exc_info=True)

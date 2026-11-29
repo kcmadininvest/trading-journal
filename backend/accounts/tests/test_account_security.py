@@ -13,6 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 from rest_framework_simplejwt.tokens import RefreshToken
 from webauthn.helpers import bytes_to_base64url
 
@@ -29,10 +30,12 @@ from accounts.account_webauthn import finish_authentication, finish_registration
 from accounts.jwt_cookies import ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME
 from accounts.models import (
     BackupCode,
+    EmailChangeRequest,
     LoginHistory,
     TotpDevice,
     TwoFactorRecoveryRequest,
     User,
+    UserPreferences,
     WebAuthnCredential,
 )
 from accounts.utils import create_password_reset_token
@@ -104,12 +107,12 @@ class AccountSecurityCampaignTests(APITestCase):
         codes = confirm_totp_setup(user, pyotp.TOTP(secret).now())
         return secret, codes
 
-    def _register_passkey(self, user=None, cred_id: bytes | None = None):
+    def _register_passkey(self, user=None, cred_id: bytes | None = None, code: str | None = None):
         user = user or self.user
         self._auth_as(user)
         begin = self.client.post(
             reverse('accounts:passkey_register_begin'),
-            {'password': self.password},
+            {'password': self.password, **({'code': code} if code else {})},
             format='json',
         )
         self.assertEqual(begin.status_code, status.HTTP_200_OK)
@@ -398,10 +401,10 @@ class AccountSecurityCampaignTests(APITestCase):
         self.assertEqual(WebAuthnCredential.objects.filter(user=self.user).count(), 1)
 
     def test_12_enabling_passkey_keeps_totp(self):
-        self._enable_totp()
-        self._register_passkey(cred_id=b'after-totp')
+        _secret, codes = self._enable_totp()
+        self._register_passkey(cred_id=b'after-totp', code=codes[0])
         self.assertTrue(totp_enabled(self.user))
-        self.assertTrue(BackupCode.objects.filter(user=self.user).exists())
+        self.assertTrue(BackupCode.objects.filter(user=self.user, used_at__isnull=True).exists())
 
     # --- TOTP ---
 
@@ -750,3 +753,284 @@ class AccountSecurityCampaignTests(APITestCase):
         )
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(WebAuthnCredential.objects.filter(pk=other_cred.pk).exists())
+
+    # --- Mot de passe seul insuffisant quand le 2FA est actif ---
+
+    def test_33_totp_begin_refused_when_totp_enabled(self):
+        self._enable_totp()
+        device_before = TotpDevice.objects.get(user=self.user)
+        self._auth_as(self.user)
+        resp = self.client.post(
+            reverse('accounts:totp_begin'),
+            {'password': self.password},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        device_after = TotpDevice.objects.get(user=self.user)
+        self.assertTrue(device_after.enabled)
+        self.assertEqual(device_after.pk, device_before.pk)
+        self.assertEqual(device_after.secret_encrypted, device_before.secret_encrypted)
+        self.assertTrue(BackupCode.objects.filter(user=self.user).exists())
+
+    def test_34_passkey_register_requires_2fa_code_when_totp_enabled(self):
+        secret, _codes = self._enable_totp()
+        cache.clear()
+        self._auth_as(self.user)
+        url = reverse('accounts:passkey_register_begin')
+
+        missing = self.client.post(url, {'password': self.password}, format='json')
+        self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertNotIn('challenge_id', missing.data)
+
+        wrong = self.client.post(url, {'password': self.password, 'code': '000000'}, format='json')
+        self.assertEqual(wrong.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertNotIn('challenge_id', wrong.data)
+
+        ok = self.client.post(
+            url,
+            {'password': self.password, 'code': pyotp.TOTP(secret).now()},
+            format='json',
+        )
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
+        self.assertIn('challenge_id', ok.data)
+
+    def test_35_passkey_delete_requires_2fa_code_when_totp_enabled(self):
+        cred = self._register_passkey()
+        _secret, codes = self._enable_totp()
+        self._auth_as(self.user)
+        url = reverse('accounts:passkey_delete')
+
+        missing = self.client.post(url, {'password': self.password, 'passkey_id': cred.pk}, format='json')
+        self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(WebAuthnCredential.objects.filter(pk=cred.pk).exists())
+
+        ok = self.client.post(
+            url,
+            {'password': self.password, 'passkey_id': cred.pk, 'code': codes[0]},
+            format='json',
+        )
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
+        self.assertFalse(WebAuthnCredential.objects.filter(pk=cred.pk).exists())
+
+    # --- Changement d'email ---
+
+    def test_36_email_change_requires_current_password(self):
+        self._auth_as(self.user)
+        url = reverse('accounts:user_profile')
+
+        missing = self.client.put(url, {'email': 'new-sec@example.com'}, format='json')
+        self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('current_password', missing.data)
+
+        wrong = self.client.put(
+            url,
+            {'email': 'new-sec@example.com', 'current_password': 'WrongPass999!'},
+            format='json',
+        )
+        self.assertEqual(wrong.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'sec@example.com')
+        self.assertEqual(len(mail.outbox), 0)
+
+    def _request_email_change(self, new_email='new-sec@example.com'):
+        return self.client.put(
+            reverse('accounts:user_profile'),
+            {'email': new_email, 'current_password': self.password},
+            format='json',
+        )
+
+    def test_37_email_change_request_sends_link_to_new_address_only(self):
+        other_session = RefreshToken.for_user(self.user)
+        self._auth_as(self.user)
+
+        resp = self._request_email_change()
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['email_change_pending'], 'new-sec@example.com')
+        self.assertEqual(resp.data['user']['email'], 'sec@example.com')
+        self.assertEqual(resp.data['user']['email_change_pending'], 'new-sec@example.com')
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'sec@example.com')
+        change = EmailChangeRequest.objects.get(user=self.user)
+        self.assertEqual(change.new_email, 'new-sec@example.com')
+        profile = self.client.get(reverse('accounts:user_profile'))
+        self.assertEqual(profile.data['email_change_pending'], 'new-sec@example.com')
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(message.to, ['new-sec@example.com'])
+        html, mimetype = message.alternatives[0]
+        self.assertEqual(mimetype, 'text/html')
+        self.assertIn(f'/confirm-email-change/{change.token}/?lang=', html)
+        self.assertIn('cid:app-logo', html)
+        self.assertIn('<img', html)
+        self.assertGreaterEqual(len(message.attachments), 1)
+        self.assertFalse(
+            BlacklistedToken.objects.filter(token__jti=other_session['jti']).exists()
+        )
+
+    def test_38_email_change_rejects_existing_email_case_insensitive(self):
+        self._auth_as(self.user)
+        resp = self.client.put(
+            reverse('accounts:user_profile'),
+            {'email': 'OTHER@Example.com', 'current_password': self.password},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('email', resp.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'sec@example.com')
+
+    def test_39_profile_update_without_email_change_needs_no_password(self):
+        self._auth_as(self.user)
+        resp = self.client.put(
+            reverse('accounts:user_profile'),
+            {'first_name': 'Renamed', 'email': 'SEC@example.com'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, 'Renamed')
+        self.assertEqual(self.user.email, 'sec@example.com')
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertFalse(EmailChangeRequest.objects.exists())
+
+    def _confirm_email_change(self, token, client=None):
+        return (client or self.client).post(
+            reverse('accounts:email_change_confirm'),
+            {'token': str(token)},
+            format='json',
+        )
+
+    def test_40_confirm_link_applies_email_alerts_old_address_and_revokes_sessions(self):
+        other_session = RefreshToken.for_user(self.user)
+        current = self._auth_as(self.user)
+        self._request_email_change()
+        token = EmailChangeRequest.objects.get(user=self.user).token
+        mail.outbox.clear()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            resp = self._confirm_email_change(token)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'new-sec@example.com')
+        self.assertEqual(len(mail.outbox), 1)
+        alert = mail.outbox[0]
+        self.assertEqual(alert.to, ['sec@example.com'])
+        html, mimetype = alert.alternatives[0]
+        self.assertEqual(mimetype, 'text/html')
+        self.assertIn('n***@example.com', html)
+        self.assertNotIn('new-sec@example.com', html)
+        self.assertTrue(
+            BlacklistedToken.objects.filter(token__jti=other_session['jti']).exists()
+        )
+        self.assertFalse(
+            BlacklistedToken.objects.filter(token__jti=current['jti']).exists()
+        )
+
+    def test_41_confirm_link_is_single_use(self):
+        self._auth_as(self.user)
+        self._request_email_change()
+        token = EmailChangeRequest.objects.get(user=self.user).token
+
+        self.assertEqual(self._confirm_email_change(token).status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self._confirm_email_change(token).status_code, status.HTTP_400_BAD_REQUEST
+        )
+
+    def test_42_confirm_works_without_session(self):
+        self._auth_as(self.user)
+        self._request_email_change()
+        token = EmailChangeRequest.objects.get(user=self.user).token
+
+        resp = self._confirm_email_change(token, client=self.client_class())
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'new-sec@example.com')
+
+    def test_43_expired_or_invalid_link_rejected(self):
+        self._auth_as(self.user)
+        self._request_email_change()
+        change = EmailChangeRequest.objects.get(user=self.user)
+        EmailChangeRequest.objects.filter(pk=change.pk).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+
+        self.assertEqual(
+            self._confirm_email_change(change.token).status_code, status.HTTP_400_BAD_REQUEST
+        )
+        self.assertEqual(
+            self._confirm_email_change('not-a-uuid').status_code, status.HTTP_400_BAD_REQUEST
+        )
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'sec@example.com')
+
+    def test_44_confirm_rejected_if_address_taken_meanwhile(self):
+        self._auth_as(self.user)
+        self._request_email_change('taken-later@example.com')
+        token = EmailChangeRequest.objects.get(user=self.user).token
+        User.objects.filter(pk=self.other.pk).update(email='Taken-Later@example.com')
+
+        resp = self._confirm_email_change(token)
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'sec@example.com')
+
+    def test_45_new_request_invalidates_previous_link(self):
+        self._auth_as(self.user)
+        self._request_email_change('first@example.com')
+        first = EmailChangeRequest.objects.get(user=self.user).token
+        self._request_email_change('second@example.com')
+
+        self.assertEqual(
+            self._confirm_email_change(first).status_code, status.HTTP_400_BAD_REQUEST
+        )
+        second = EmailChangeRequest.objects.get(user=self.user).token
+        self.assertEqual(self._confirm_email_change(second).status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'second@example.com')
+
+    def test_46_email_change_messages_follow_user_language(self):
+        UserPreferences.objects.update_or_create(user=self.user, defaults={'language': 'de'})
+        self._auth_as(self.user)
+        self._request_email_change()
+        self.assertIn('Bestätigen', mail.outbox[0].subject)
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn('lang="de"', html)
+        self.assertRegex(html, r'/confirm-email-change/[^/"\']+/\?lang=de')
+        self.assertIn('cid:app-logo', html)
+
+    def test_47_resend_email_change_rotates_token_and_invalidates_previous_link(self):
+        self._auth_as(self.user)
+        self._request_email_change()
+        first = EmailChangeRequest.objects.get(user=self.user)
+        first_token = first.token
+        mail.outbox.clear()
+
+        resp = self.client.post(reverse('accounts:email_change_resend'), {}, format='json')
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['email_change_pending'], 'new-sec@example.com')
+        first.refresh_from_db()
+        self.assertNotEqual(first.token, first_token)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['new-sec@example.com'])
+        self.assertIn(
+            f'/confirm-email-change/{first.token}/?lang=',
+            mail.outbox[0].alternatives[0][0],
+        )
+        self.assertEqual(
+            self._confirm_email_change(first_token).status_code, status.HTTP_400_BAD_REQUEST
+        )
+        self.assertEqual(self._confirm_email_change(first.token).status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'new-sec@example.com')
+
+    def test_48_resend_without_pending_request_returns_400(self):
+        self._auth_as(self.user)
+        resp = self.client.post(reverse('accounts:email_change_resend'), {}, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(len(mail.outbox), 0)

@@ -1,16 +1,30 @@
 """
 Service pour envoyer des alertes par email concernant les objectifs de trading.
 """
-from django.core.mail import EmailMultiAlternatives
-from django.template.loader import render_to_string
 from django.template import TemplateDoesNotExist
-from django.conf import settings
 from django.utils.html import strip_tags
-from django.utils import timezone
 from decimal import Decimal
 import logging
 
+from accounts.email_branding import frontend_base_url, render_email, send_branded_html_email
+from accounts.email_language import email_template_path, resolve_email_language, to_email_content_language
+
 logger = logging.getLogger(__name__)
+
+GOAL_ACHIEVED_SUBJECT = {
+    'fr': '🎉 Objectif atteint : {label}',
+    'en': '🎉 Goal Achieved: {label}',
+    'es': '🎉 Objetivo Alcanzado: {label}',
+    'de': '🎉 Ziel Erreicht: {label}',
+    'pt': '🎉 Objetivo alcançado: {label}',
+}
+GOAL_DANGER_SUBJECT = {
+    'fr': '⚠️ Objectif en danger : {label}',
+    'en': '⚠️ Goal at risk: {label}',
+    'es': '⚠️ Objetivo en peligro: {label}',
+    'de': '⚠️ Ziel gefährdet: {label}',
+    'pt': '⚠️ Objetivo em risco: {label}',
+}
 
 
 def send_goal_achieved_email(goal, language: str = None) -> bool:
@@ -31,25 +45,12 @@ def send_goal_achieved_email(goal, language: str = None) -> bool:
                 logger.info(f"Alertes email désactivées pour {goal.user.email}, email non envoyé")
                 return False
         
-        # Récupérer la langue de l'utilisateur
-        if not language:
-            try:
-                if hasattr(goal.user, 'preferences') and goal.user.preferences.language:
-                    language = goal.user.preferences.language
-                else:
-                    language = 'fr'  # Par défaut
-            except AttributeError:
-                logger.debug("Préférences non disponibles pour l'utilisateur")
-                language = 'fr'
-            except Exception as e:
-                logger.error(f"Erreur lors de la récupération de la langue: {str(e)}")
-                language = 'fr'
-        
-        # Construire l'URL vers les objectifs
-        frontend_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')
-        goals_url = f"{frontend_url}/goals"
-        
-        # Préparer le contexte pour les templates
+        language = to_email_content_language(
+            language
+            or resolve_email_language(user=goal.user, authenticated=True)
+        )
+        goals_url = f"{frontend_base_url()}/goals"
+
         goal_type_labels = {
             'pnl_total': 'PnL Total',
             'withdrawal_amount': 'Montant des Retraits',
@@ -65,68 +66,41 @@ def send_goal_achieved_email(goal, language: str = None) -> bool:
             'strategy_respect': 'Respect de la Stratégie',
             'winning_days': 'Jours Gagnants',
         }
-        
         period_type_labels = {
             'monthly': 'Mensuel',
             'quarterly': 'Trimestriel',
             'yearly': 'Annuel',
             'custom': 'Personnalisé',
         }
-        
+        label = goal_type_labels.get(goal.goal_type, goal.goal_type)
         context = {
             'user': goal.user,
             'goal': goal,
-            'goal_type_label': goal_type_labels.get(goal.goal_type, goal.goal_type),
+            'goal_type_label': label,
             'period_type_label': period_type_labels.get(goal.period_type, goal.period_type),
             'goals_url': goals_url,
             'progress_percentage': goal.progress_percentage,
         }
-        
-        # Sélectionner le template selon la langue
-        template_path = 'emails/goal_achieved.html'  # Par défaut (français)
-        subject = f'🎉 Objectif atteint : {goal_type_labels.get(goal.goal_type, goal.goal_type)}'
-        
-        if language == 'en':
-            template_path = 'emails/en/goal_achieved.html'
-            subject = f'🎉 Goal Achieved: {goal_type_labels.get(goal.goal_type, goal.goal_type)}'
-        elif language == 'es':
-            template_path = 'emails/es/goal_achieved.html'
-            subject = f'🎉 Objetivo Alcanzado: {goal_type_labels.get(goal.goal_type, goal.goal_type)}'
-        elif language == 'de':
-            template_path = 'emails/de/goal_achieved.html'
-            subject = f'🎉 Ziel Erreicht: {goal_type_labels.get(goal.goal_type, goal.goal_type)}'
-        
-        # Rendre les templates HTML et texte
+        template_path = email_template_path('goal_achieved.html', language)
+        subject = GOAL_ACHIEVED_SUBJECT[language].format(label=label)
         try:
-            html_content = render_to_string(template_path, context)
+            html_content = render_email(template_path, context)
         except TemplateDoesNotExist:
-            logger.warning(f"Template email non trouvé: {template_path}, utilisation du template par défaut")
-            html_content = f"""
-            <html>
-            <body>
-                <h2>Objectif Atteint !</h2>
-                <p>Bonjour {goal.user.get_full_name() or goal.user.email},</p>
-                <p>Félicitations ! Vous avez atteint votre objectif : <strong>{goal_type_labels.get(goal.goal_type, goal.goal_type)}</strong></p>
-                <p>Progression : {goal.progress_percentage:.1f}%</p>
-                <p><a href="{goals_url}">Voir vos objectifs</a></p>
-            </body>
-            </html>
-            """
-        except Exception as e:
-            logger.error(f"Erreur lors du rendu du template email: {str(e)}", exc_info=True)
-            html_content = f"<html><body><p>Objectif atteint: {goal_type_labels.get(goal.goal_type, goal.goal_type)}</p></body></html>"
-        
-        text_content = strip_tags(html_content)
-        
-        from_email = settings.DEFAULT_FROM_EMAIL
-        to_email = [goal.user.email]
-        
-        # Envoyer l'email
-        msg = EmailMultiAlternatives(subject, text_content, from_email, to_email)
-        msg.attach_alternative(html_content, "text/html")
-        msg.send()
-        
-        logger.info(f"Email d'alerte 'objectif atteint' envoyé avec succès à {goal.user.email} (langue: {language})")
+            logger.warning('Template email non trouvé: %s, fallback en', template_path)
+            html_content = render_email(email_template_path('goal_achieved.html', 'en'), context)
+            subject = GOAL_ACHIEVED_SUBJECT['en'].format(label=label)
+
+        send_branded_html_email(
+            subject=subject,
+            text_content=strip_tags(html_content),
+            html_content=html_content,
+            to=goal.user.email,
+        )
+        logger.info(
+            "Email d'alerte 'objectif atteint' envoyé à %s (langue: %s)",
+            goal.user.email,
+            language,
+        )
         return True
         
     except Exception as e:
@@ -152,25 +126,11 @@ def send_goal_danger_email(goal, language: str = None) -> bool:
                 logger.info(f"Alertes email désactivées pour {goal.user.email}, email non envoyé")
                 return False
         
-        # Récupérer la langue de l'utilisateur
-        if not language:
-            try:
-                if hasattr(goal.user, 'preferences') and goal.user.preferences.language:
-                    language = goal.user.preferences.language
-                else:
-                    language = 'fr'  # Par défaut
-            except AttributeError:
-                logger.debug("Préférences non disponibles pour l'utilisateur")
-                language = 'fr'
-            except Exception as e:
-                logger.error(f"Erreur lors de la récupération de la langue: {str(e)}")
-                language = 'fr'
-        
-        # Construire l'URL vers les objectifs
-        frontend_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')
-        goals_url = f"{frontend_url}/goals"
-        
-        # Préparer le contexte pour les templates
+        language = to_email_content_language(
+            language
+            or resolve_email_language(user=goal.user, authenticated=True)
+        )
+        goals_url = f"{frontend_base_url()}/goals"
         goal_type_labels = {
             'pnl_total': 'PnL Total',
             'withdrawal_amount': 'Montant des Retraits',
@@ -186,73 +146,42 @@ def send_goal_danger_email(goal, language: str = None) -> bool:
             'strategy_respect': 'Respect de la Stratégie',
             'winning_days': 'Jours Gagnants',
         }
-        
         period_type_labels = {
             'monthly': 'Mensuel',
             'quarterly': 'Trimestriel',
             'yearly': 'Annuel',
             'custom': 'Personnalisé',
         }
-        
-        progress_percentage = goal.progress_percentage
-        remaining_days = goal.remaining_days
-        
+        label = goal_type_labels.get(goal.goal_type, goal.goal_type)
         context = {
             'user': goal.user,
             'goal': goal,
-            'goal_type_label': goal_type_labels.get(goal.goal_type, goal.goal_type),
+            'goal_type_label': label,
             'period_type_label': period_type_labels.get(goal.period_type, goal.period_type),
             'goals_url': goals_url,
-            'progress_percentage': progress_percentage,
-            'remaining_days': remaining_days,
+            'progress_percentage': goal.progress_percentage,
+            'remaining_days': goal.remaining_days,
         }
-        
-        # Sélectionner le template selon la langue
-        template_path = 'emails/goal_danger.html'  # Par défaut (français)
-        subject = f'⚠️ Objectif en danger : {goal_type_labels.get(goal.goal_type, goal.goal_type)}'
-        
-        if language == 'en':
-            template_path = 'emails/en/goal_danger.html'
-            subject = f'⚠️ Goal in Danger: {goal_type_labels.get(goal.goal_type, goal.goal_type)}'
-        elif language == 'es':
-            template_path = 'emails/es/goal_danger.html'
-            subject = f'⚠️ Objetivo en Peligro: {goal_type_labels.get(goal.goal_type, goal.goal_type)}'
-        elif language == 'de':
-            template_path = 'emails/de/goal_danger.html'
-            subject = f'⚠️ Ziel in Gefahr: {goal_type_labels.get(goal.goal_type, goal.goal_type)}'
-        
-        # Rendre les templates HTML et texte
+        template_path = email_template_path('goal_danger.html', language)
+        subject = GOAL_DANGER_SUBJECT[language].format(label=label)
         try:
-            html_content = render_to_string(template_path, context)
+            html_content = render_email(template_path, context)
         except TemplateDoesNotExist:
-            logger.warning(f"Template email non trouvé: {template_path}, utilisation du template par défaut")
-            html_content = f"""
-            <html>
-            <body>
-                <h2>Objectif en Danger</h2>
-                <p>Bonjour {goal.user.get_full_name() or goal.user.email},</p>
-                <p>Votre objectif <strong>{goal_type_labels.get(goal.goal_type, goal.goal_type)}</strong> est en danger.</p>
-                <p>Progression actuelle : {progress_percentage:.1f}%</p>
-                <p>Jours restants : {remaining_days}</p>
-                <p><a href="{goals_url}">Voir vos objectifs</a></p>
-            </body>
-            </html>
-            """
-        except Exception as e:
-            logger.error(f"Erreur lors du rendu du template email: {str(e)}", exc_info=True)
-            html_content = f"<html><body><p>Objectif en danger: {goal_type_labels.get(goal.goal_type, goal.goal_type)}</p></body></html>"
-        
-        text_content = strip_tags(html_content)
-        
-        from_email = settings.DEFAULT_FROM_EMAIL
-        to_email = [goal.user.email]
-        
-        # Envoyer l'email
-        msg = EmailMultiAlternatives(subject, text_content, from_email, to_email)
-        msg.attach_alternative(html_content, "text/html")
-        msg.send()
-        
-        logger.info(f"Email d'alerte 'objectif en danger' envoyé avec succès à {goal.user.email} (langue: {language})")
+            logger.warning('Template email non trouvé: %s, fallback en', template_path)
+            html_content = render_email(email_template_path('goal_danger.html', 'en'), context)
+            subject = GOAL_DANGER_SUBJECT['en'].format(label=label)
+
+        send_branded_html_email(
+            subject=subject,
+            text_content=strip_tags(html_content),
+            html_content=html_content,
+            to=goal.user.email,
+        )
+        logger.info(
+            "Email d'alerte 'objectif en danger' envoyé à %s (langue: %s)",
+            goal.user.email,
+            language,
+        )
         return True
         
     except Exception as e:

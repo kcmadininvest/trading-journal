@@ -177,5 +177,10 @@
   "questionsDayDesc": "取引日と口座ごとに1回尋ねる質問。",
   "questionsPosition": "ポジションアンケート",
   "questionsPositionDesc": "各トレード／ポジションに関する質問。",
-  "questionnaire": "アンケート"
+  "questionnaire": "アンケート",
+  "emailChangePending": "確認リンクを {{email}} に送信しました。リンクが確認されるまで現在のアドレスが有効です（有効期限24時間）。",
+  "emailChangePasswordRequired": "メールアドレスを変更するには現在のパスワードを入力してください。",
+  "emailChangeResend": "メールを再送信",
+  "emailChangeResent": "新しいリンクを {{email}} に送信しました。",
+  "emailChangeResendError": "確認リンクを再送信できませんでした。"
 }

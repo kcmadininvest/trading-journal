@@ -58,6 +58,7 @@ EXCLUDE_LABELS = frozenset({
     'accounts.LoginHistory',
     'accounts.EmailActivationToken',
     'accounts.PasswordResetToken',
+    'accounts.EmailChangeRequest',
     'accounts.TotpDevice',
     'accounts.BackupCode',
     'accounts.TwoFactorRecoveryRequest',

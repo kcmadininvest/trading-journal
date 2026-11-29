@@ -578,6 +578,58 @@ class PasswordResetToken(models.Model):
     def is_valid(self):
         return not self.is_used and not self.is_expired()
 
+
+class EmailChangeRequest(models.Model):
+    """
+    Changement d'email en attente : l'adresse du compte n'est modifiée qu'après
+    clic sur le lien envoyé à la nouvelle adresse (preuve de possession).
+    """
+    TTL = timedelta(hours=24)
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='email_change_requests',
+        verbose_name=_('Utilisateur'),
+    )
+    new_email = models.EmailField(verbose_name=_('Nouvel email'))
+    token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        verbose_name=_('Token'),
+    )
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+        verbose_name=_('Date de création'),
+    )
+    expires_at = models.DateTimeField(
+        verbose_name=_("Date d'expiration"),
+    )
+    used_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name=_("Date d'utilisation"),
+    )
+
+    class Meta:
+        verbose_name = _("Demande de changement d'email")
+        verbose_name_plural = _("Demandes de changement d'email")
+        indexes = [
+            models.Index(fields=['user', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"Changement d'email pour user_id={self.user_id}"
+
+    def save(self, *args, **kwargs):
+        if not self.expires_at:
+            self.expires_at = timezone.now() + self.TTL
+        return super().save(*args, **kwargs)
+
+    def is_expired(self):
+        return timezone.now() > self.expires_at
+
+
 class WebAuthnCredential(models.Model):
     """Passkey WebAuthn (plusieurs par compte, coexiste avec le TOTP)."""
     user = models.ForeignKey(

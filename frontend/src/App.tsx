@@ -37,6 +37,7 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const ActivateAccountPage = lazy(() => import('./pages/ActivateAccountPage'));
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
 const Recover2faPage = lazy(() => import('./pages/Recover2faPage'));
+const ConfirmEmailChangePage = lazy(() => import('./pages/ConfirmEmailChangePage'));
 const PositionStrategiesPage = lazy(() => import('./pages/PositionStrategiesPage'));
 const StrategyChecklistPopup = lazy(() => import('./pages/StrategyChecklistPopup'));
 const GoalsPage = lazy(() => import('./pages/GoalsPage'));
@@ -629,6 +630,11 @@ function App() {
     const cancel2faMatch = pathname.match(/^\/cancel-2fa-recovery\/([^/]+)\/?$/);
     if (cancel2faMatch) {
       return <LazyPage><Recover2faPage token={cancel2faMatch[1]} mode="cancel" /></LazyPage>;
+    }
+
+    const confirmEmailChangeMatch = pathname.match(/^\/confirm-email-change\/([^/]+)\/?$/);
+    if (confirmEmailChangeMatch) {
+      return <LazyPage><ConfirmEmailChangePage token={confirmEmailChangeMatch[1]} /></LazyPage>;
     }
 
     // Pages publiques accessibles via pathname (SEO) - Support multilingue

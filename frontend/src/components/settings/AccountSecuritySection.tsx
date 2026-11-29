@@ -39,9 +39,26 @@ export const AccountSecuritySection: React.FC<Props> = ({ showMessage }) => {
   const [status, setStatus] = useState<AccountSecurityStatus | null>(null);
   const [password, setPassword] = useState('');
   const [passkeyLabel, setPasskeyLabel] = useState('');
+  const [totpCode, setTotpCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [passkeyError, setPasskeyError] = useState('');
   const webAuthnSupported = isWebAuthnSupported();
+  const totpRequired = Boolean(status?.totp_enabled);
+
+  const ensurePasskeyCredentials = (): boolean => {
+    let msg = '';
+    if (!password.trim()) {
+      msg = t('passkeyPasswordRequired');
+    } else if (totpRequired && !totpCode.trim()) {
+      msg = t('totpCodeRequired');
+    }
+    if (msg) {
+      setPasskeyError(msg);
+      showMessage('error', msg);
+      return false;
+    }
+    return true;
+  };
 
   const formatDate = (value: string) => new Date(value).toLocaleDateString(i18n.language);
 
@@ -75,6 +92,7 @@ export const AccountSecuritySection: React.FC<Props> = ({ showMessage }) => {
     try {
       await fn();
       setPassword('');
+      setTotpCode('');
       await load();
     } catch (e: unknown) {
       const keyOrMsg = mapPasskeyError(e, t('securityActionError'));
@@ -118,6 +136,14 @@ export const AccountSecuritySection: React.FC<Props> = ({ showMessage }) => {
             value={passkeyLabel}
             onChange={setPasskeyLabel}
           />
+          {totpRequired && (
+            <SettingsInput
+              label={t('totpCode')}
+              type="text"
+              value={totpCode}
+              onChange={setTotpCode}
+            />
+          )}
         </div>
         <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">{t('passkeyPasswordRequired')}</p>
         {passkeyError && (
@@ -149,14 +175,11 @@ export const AccountSecuritySection: React.FC<Props> = ({ showMessage }) => {
                   disabled={loading}
                   title={!password ? t('passkeyPasswordRequired') : undefined}
                   onClick={() => {
-                    if (!password.trim()) {
-                      const msg = t('passkeyPasswordRequired');
-                      setPasskeyError(msg);
-                      showMessage('error', msg);
+                    if (!ensurePasskeyCredentials()) {
                       return;
                     }
                     void runPasskey(async () => {
-                      await userService.deletePasskey(password, pk.id);
+                      await userService.deletePasskey(password, pk.id, totpCode.trim() || undefined);
                       showMessage('success', t('passkeyDeleted'));
                     });
                   }}
@@ -173,14 +196,15 @@ export const AccountSecuritySection: React.FC<Props> = ({ showMessage }) => {
             type="button"
             disabled={loading || !webAuthnSupported}
             onClick={() => {
-              if (!password.trim()) {
-                const msg = t('passkeyPasswordRequired');
-                setPasskeyError(msg);
-                showMessage('error', msg);
+              if (!ensurePasskeyCredentials()) {
                 return;
               }
               void runPasskey(async () => {
-                await userService.registerPasskey(password, passkeyLabel.trim() || undefined);
+                await userService.registerPasskey(
+                  password,
+                  passkeyLabel.trim() || undefined,
+                  totpCode.trim() || undefined,
+                );
                 setPasskeyLabel('');
                 setPasskeyError('');
                 showMessage('success', t('passkeyAdded'));

@@ -6,8 +6,10 @@ from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.test import APIClient
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from accounts.jwt_blacklist_cache import blacklist_user_refresh_tokens
 from accounts.jwt_cookies import (
     ACCESS_COOKIE_NAME,
     REFRESH_COOKIE_NAME,
@@ -94,6 +96,63 @@ class JwtCookieAuthTests(TestCase):
         self.assertEqual(response_ok.status_code, status.HTTP_200_OK)
         self.assertNotIn('access', response_ok.data)
         self.assertIn(ACCESS_COOKIE_NAME, response_ok.cookies)
+
+    def _extend(self):
+        csrf = self.client.cookies.get('csrftoken')
+        return self.client.post(
+            '/api/accounts/session/extend/',
+            {},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf.value,
+        )
+
+    def test_extend_session_rotates_refresh_and_blacklists_previous(self) -> None:
+        self._login()
+        old_refresh = self.client.cookies[REFRESH_COOKIE_NAME].value
+
+        response = self._extend()
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        new_refresh = response.cookies[REFRESH_COOKIE_NAME].value
+        self.assertNotEqual(new_refresh, old_refresh)
+        with self.assertRaises(TokenError):
+            RefreshToken(old_refresh)
+
+    def test_extend_session_refused_after_refresh_revocation(self) -> None:
+        """Un access encore valide ne doit pas permettre de recréer une session révoquée."""
+        self._login()
+        blacklist_user_refresh_tokens(self.user)
+
+        response = self._extend()
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn(ACCESS_COOKIE_NAME, response.cookies)
+        self.assertNotIn(REFRESH_COOKIE_NAME, response.cookies)
+
+    def test_extend_session_without_refresh_cookie_returns_401(self) -> None:
+        self._login()
+        self.client.cookies.pop(REFRESH_COOKIE_NAME, None)
+
+        response = self._extend()
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn(ACCESS_COOKIE_NAME, response.cookies)
+
+    def test_extend_session_rejects_refresh_cookie_of_another_user(self) -> None:
+        other = User.objects.create_user(
+            email='cookie-other@example.com',
+            username='cookie_other',
+            password='CookiePass123!',
+        )
+        self._login()
+        foreign_refresh = str(RefreshToken.for_user(other))
+        self.client.cookies[REFRESH_COOKIE_NAME] = foreign_refresh
+
+        response = self._extend()
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        # Le refresh de l'autre compte n'a pas été consommé par la rotation.
+        RefreshToken(foreign_refresh)
 
     def test_bearer_alone_returns_401(self) -> None:
         """N1 — Bearer legacy ignoré"""

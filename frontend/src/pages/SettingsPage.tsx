@@ -202,6 +202,11 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     email: '',
     username: '',
   });
+  const [emailChangePassword, setEmailChangePassword] = useState('');
+  const [pendingEmailChange, setPendingEmailChange] = useState<string | null>(null);
+  const emailChanged =
+    initialData !== null &&
+    profile.email.trim().toLowerCase() !== (initialData.profile.email || '').trim().toLowerCase();
 
   // Préférences
   const [preferences, setPreferences] = useState<UserPreferences>({
@@ -252,6 +257,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         username: userProfile.username || '',
       };
       setProfile(profileData);
+      setPendingEmailChange(userProfile.email_change_pending || null);
       setIsAdmin(Boolean(userProfile.is_admin));
 
       try {
@@ -364,9 +370,21 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   const persistProfile = async (options?: { quietSuccess?: boolean }): Promise<boolean> => {
+    if (emailChanged && !emailChangePassword.trim()) {
+      showMessage('error', t('settings:emailChangePasswordRequired'));
+      return false;
+    }
     try {
-      const result = await userService.updateCurrentUserProfile(profile);
-      if (!options?.quietSuccess) {
+      const result = await userService.updateCurrentUserProfile(
+        emailChanged ? { ...profile, current_password: emailChangePassword } : profile,
+      );
+      setEmailChangePassword('');
+      const pending =
+        result.email_change_pending || result.user?.email_change_pending || null;
+      setPendingEmailChange(pending);
+      if (pending) {
+        showMessage('success', t('settings:emailChangePending', { email: pending }));
+      } else if (!options?.quietSuccess) {
         showMessage('success', t('settings:profileUpdated'));
       }
       if (result.user) {
@@ -377,8 +395,11 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
           })
         );
       }
+      // L'email affiché reste l'adresse actuelle tant que le lien n'est pas confirmé.
+      const savedProfile = { ...profile, email: result.user?.email ?? profile.email };
+      setProfile(savedProfile);
       setInitialData((prev: SettingsInitialSnapshot | null) =>
-        prev ? { ...prev, profile: { ...profile } } : null
+        prev ? { ...prev, profile: savedProfile } : null
       );
       return true;
     } catch (error: any) {
@@ -471,6 +492,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   const handleDiscardChanges = () => {
     if (initialData) {
       setProfile(initialData.profile);
+      setEmailChangePassword('');
       setPreferences(initialData.preferences);
       mergePreferences({ ...initialData.preferences });
     }
@@ -740,32 +762,69 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                     </svg>
                   }
                 />
+                <div className="sm:col-start-1">
+                  <SettingsInput
+                    label={t('settings:email')}
+                    type="email"
+                    value={profile.email}
+                    onChange={(value) => setProfile({ ...profile, email: value })}
+                    required
+                    icon={
+                      <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                      </svg>
+                    }
+                  />
+                </div>
+                {emailChanged && (
+                  <SettingsInput
+                    label={t('settings:currentPassword')}
+                    type="password"
+                    value={emailChangePassword}
+                    onChange={setEmailChangePassword}
+                    required
+                  />
+                )}
+                <div className="sm:col-start-1">
+                  <SettingsInput
+                    label={t('settings:username')}
+                    value={profile.username}
+                    onChange={(value) => setProfile({ ...profile, username: value })}
+                    required
+                    icon={
+                      <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+                      </svg>
+                    }
+                  />
+                </div>
               </div>
-              <div className="w-full max-w-3xl space-y-4">
-                <SettingsInput
-                  label={t('settings:email')}
-                  type="email"
-                  value={profile.email}
-                  onChange={(value) => setProfile({ ...profile, email: value })}
-                  required
-                  icon={
-                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                    </svg>
-                  }
-                />
-                <SettingsInput
-                  label={t('settings:username')}
-                  value={profile.username}
-                  onChange={(value) => setProfile({ ...profile, username: value })}
-                  required
-                  icon={
-                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                    </svg>
-                  }
-                />
-              </div>
+              {pendingEmailChange && (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-sm text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+                  <p className="flex-1 min-w-0">
+                    {t('settings:emailChangePending', { email: pendingEmailChange })}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={async () => {
+                      setLoading(true);
+                      try {
+                        const result = await userService.resendEmailChangeConfirmation();
+                        setPendingEmailChange(result.email_change_pending);
+                        showMessage('success', t('settings:emailChangeResent', { email: result.email_change_pending }));
+                      } catch (error: any) {
+                        showMessage('error', error.message || t('settings:emailChangeResendError'));
+                      } finally {
+                        setLoading(false);
+                      }
+                    }}
+                    className="shrink-0 px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-lg disabled:opacity-50"
+                  >
+                    {t('settings:emailChangeResend')}
+                  </button>
+                </div>
+              )}
             </form>
           </SettingsSection>
         )}

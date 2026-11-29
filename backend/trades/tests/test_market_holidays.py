@@ -1,16 +1,20 @@
 """Tests MarketHolidaysService, cache Redis et en-têtes HTTP."""
 from datetime import date
 from unittest import skipUnless
+from unittest.mock import patch
 
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import RequestFactory, TestCase
 from django.urls import reverse
+from rest_framework.throttling import SimpleRateThrottle
 
 from trades.market_holidays import (
     CALENDARS_AVAILABLE,
+    MARKET_TIMEZONES,
     MarketHolidaysService,
     _build_market_year_index,
 )
+from trades.views import _parse_market_holidays_markets
 from trades.market_holidays_cache import (
     build_market_holidays_cache_key,
     extract_bundle_cache_params,
@@ -108,3 +112,34 @@ class MarketHolidaysViewTests(TestCase):
         self.assertEqual(response['Cache-Control'], 'public, max-age=300')
         data = response.json()
         self.assertIn('upcoming', data)
+
+    def test_unknown_markets_are_filtered_out(self) -> None:
+        url = reverse('trades:market-holidays')
+        response = self.client.get(f'{url}?today=1&markets=FOO,xnys,XNYS,{"A" * 500}')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(response.json()['markets']), ['XNYS'])
+
+    def test_public_endpoint_is_throttled_for_anonymous(self) -> None:
+        url = reverse('trades:market-holidays')
+        with patch.dict(SimpleRateThrottle.THROTTLE_RATES, {'anon': '2/minute'}):
+            statuses = [
+                self.client.get(f'{url}?today=1&markets=XNYS').status_code for _ in range(3)
+            ]
+        self.assertEqual(statuses, [200, 200, 429])
+
+
+class MarketHolidaysMarketsParsingTests(TestCase):
+    def _parse(self, query: str):
+        request = RequestFactory().get('/', {'markets': query})
+        return _parse_market_holidays_markets(request)
+
+    def test_keeps_known_codes_normalized_and_deduplicated(self) -> None:
+        self.assertEqual(self._parse(' xpar ,XNYS,XPAR,xtks'), ['XPAR', 'XNYS', 'XTKS'])
+
+    def test_only_unknown_codes_falls_back_to_default(self) -> None:
+        self.assertEqual(self._parse('FOO,BAR'), ['XNYS', 'XPAR', 'XLON', 'XTKS'])
+
+    def test_result_is_bounded_by_known_markets(self) -> None:
+        markets = self._parse(','.join(['XNYS'] * 1000 + ['ZZZ'] * 1000))
+        self.assertEqual(markets, ['XNYS'])
+        self.assertEqual(self._parse(','.join(list(MARKET_TIMEZONES) * 50)), list(MARKET_TIMEZONES))

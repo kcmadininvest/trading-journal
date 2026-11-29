@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="{{ language|default:'fr' }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }}</title>
+    <style>
+        body {
+            font-family: 'Inter', Arial, sans-serif;
+            line-height: 1.6;
+            color: #333;
+            max-width: 600px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f4f4f4;
+        }
+        .container {
+            background-color: #ffffff;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 0 10px rgba(0,0,0,0.1);
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .header h1 {
+            color: #2563eb;
+            margin: 0;
+        }
+        .content {
+            margin-bottom: 30px;
+        }
+        .button {
+            display: inline-block;
+            padding: 16px 40px;
+            background-color: #2563eb;
+            color: #ffffff !important;
+            text-decoration: none;
+            border-radius: 8px;
+            margin: 20px 0;
+            text-align: center;
+            font-size: 16px;
+            font-weight: bold;
+            font-family: 'Inter', Arial, sans-serif;
+            letter-spacing: 0.5px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+            border: 2px solid #2563eb;
+            min-width: 200px;
+        }
+        .footer {
+            margin-top: 30px;
+            padding-top: 20px;
+            border-top: 1px solid #e5e7eb;
+            font-size: 12px;
+            color: #6b7280;
+            text-align: center;
+        }
+        .link {
+            color: #2563eb;
+            word-break: break-all;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+{% include 'emails/includes/logo.html' %}
+            <h1>{{ title }}</h1>
+        </div>
+        <div class="content">
+            <p>{{ greeting }}</p>
+            {% for paragraph in paragraphs %}
+            <p>{{ paragraph }}</p>
+            {% endfor %}
+            {% if action_url %}
+            <div style="text-align: center; margin: 30px 0;">
+                <a href="{{ action_url }}" class="button" style="color: #ffffff; text-decoration: none;">{{ action_label }}</a>
+            </div>
+            <p>{{ link_fallback }}</p>
+            <p class="link">{{ action_url }}</p>
+            {% endif %}
+            {% if notice %}
+            <p><strong>{{ notice }}</strong></p>
+            {% endif %}
+        </div>
+        <div class="footer">
+            <p>{{ footer }}</p>
+            <p>&copy; K&amp;C Trading Journal. {{ rights }}</p>
+        </div>
+    </div>
+</body>
+</html>

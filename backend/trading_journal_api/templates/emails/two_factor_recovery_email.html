@@ -15,7 +15,8 @@
 </head>
 <body>
     <div class="container">
-        <h1>Récupération de la double authentification</h1>
+        {% include 'emails/includes/logo.html' %}
+<h1>Récupération de la double authentification</h1>
         <p>Bonjour {{ user.first_name }},</p>
         <p>Une demande de désactivation du 2FA a été faite pour votre compte.</p>
         <p>Le lien de confirmation ne sera utilisable qu’après une heure, et jusqu’à deux heures après cette demande.</p>

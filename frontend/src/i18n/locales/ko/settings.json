@@ -177,5 +177,10 @@
   "questionsDayDesc": "거래일과 계정당 한 번 묻는 질문.",
   "questionsPosition": "포지션 설문",
   "questionsPositionDesc": "각 거래/포지션에 대한 질문.",
-  "questionnaire": "설문"
+  "questionnaire": "설문",
+  "emailChangePending": "{{email}}(으)로 확인 링크를 보냈습니다. 링크가 확인될 때까지 현재 주소가 유지됩니다(24시간 유효).",
+  "emailChangePasswordRequired": "이메일을 변경하려면 현재 비밀번호를 입력하세요.",
+  "emailChangeResend": "이메일 다시 보내기",
+  "emailChangeResent": "새 링크가 {{email}}(으)로 전송되었습니다.",
+  "emailChangeResendError": "확인 링크를 다시 보낼 수 없습니다."
 }

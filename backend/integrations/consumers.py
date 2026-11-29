@@ -28,7 +28,10 @@ def _resolve_user_from_token_sync(token_str: str):
     if user_id is None:
         raise TokenError('user_id absent')
     User = get_user_model()
-    return User.objects.get(pk=int(user_id))
+    user = User.objects.get(pk=int(user_id))
+    if not user.is_active:
+        raise TokenError('Utilisateur inactif')
+    return user
 
 
 _get_user_from_token = database_sync_to_async(_resolve_user_from_token_sync)

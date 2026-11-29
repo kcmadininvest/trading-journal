@@ -15,6 +15,7 @@ export interface User {
   is_active: boolean;
   is_admin: boolean;
   is_regular_user: boolean;
+  email_change_pending?: string | null;
   created_at: string;
   updated_at: string;
   last_login?: string;
@@ -284,7 +285,21 @@ class UserService {
   }
 
   // Mettre à jour le profil de l'utilisateur connecté
-  async updateCurrentUserProfile(data: Partial<UserUpdateData & { email?: string }>): Promise<{ message: string; user: User }> {
+  async resendEmailChangeConfirmation(): Promise<{ message: string; email_change_pending: string }> {
+    const response = await fetchWithAuth(`${this.BASE_URL}/api/accounts/auth/email-change/resend/`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.detail || 'Impossible de renvoyer le lien de confirmation');
+    }
+    return data;
+  }
+
+  async updateCurrentUserProfile(
+    data: Partial<UserUpdateData & { email?: string; current_password?: string }>,
+  ): Promise<{ message: string; user: User; email_change_pending?: string }> {
     const response = await fetchWithAuth(`${this.BASE_URL}/api/accounts/profile/`, {
       method: 'PUT',
       body: JSON.stringify(data),
@@ -292,7 +307,12 @@ class UserService {
 
     if (!response.ok) {
       const errorData = await response.json();
-      throw new Error(errorData.detail || errorData.email?.[0] || 'Erreur lors de la mise à jour du profil');
+      throw new Error(
+        errorData.detail ||
+          errorData.current_password?.[0] ||
+          errorData.email?.[0] ||
+          'Erreur lors de la mise à jour du profil',
+      );
     }
 
     return response.json();
@@ -454,10 +474,10 @@ class UserService {
     return response.json();
   }
 
-  async beginPasskeyRegistration(password: string): Promise<{ challengeId: string; options: any }> {
+  async beginPasskeyRegistration(password: string, code?: string): Promise<{ challengeId: string; options: any }> {
     const response = await fetchWithAuth(`${this.BASE_URL}/api/accounts/security/passkey/register/begin/`, {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, ...(code ? { code } : {}) }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -489,8 +509,8 @@ class UserService {
   }
 
   /** Enregistre une passkey : begin -> navigator.credentials.create -> finish. */
-  async registerPasskey(password: string, label?: string): Promise<AccountSecurityStatus | undefined> {
-    const { challengeId, options } = await this.beginPasskeyRegistration(password);
+  async registerPasskey(password: string, label?: string, code?: string): Promise<AccountSecurityStatus | undefined> {
+    const { challengeId, options } = await this.beginPasskeyRegistration(password, code);
     const credential = await navigator.credentials.create({
       publicKey: parseCreationOptions(options),
     });
@@ -500,10 +520,14 @@ class UserService {
     return this.finishPasskeyRegistration(password, challengeId, serializeCredential(credential), label);
   }
 
-  async deletePasskey(password: string, passkeyId: number | string): Promise<AccountSecurityStatus | undefined> {
+  async deletePasskey(
+    password: string,
+    passkeyId: number | string,
+    code?: string,
+  ): Promise<AccountSecurityStatus | undefined> {
     const response = await fetchWithAuth(`${this.BASE_URL}/api/accounts/security/passkey/delete/`, {
       method: 'POST',
-      body: JSON.stringify({ password, passkey_id: passkeyId }),
+      body: JSON.stringify({ password, passkey_id: passkeyId, ...(code ? { code } : {}) }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {

@@ -258,5 +258,10 @@
   "questionsDayDesc": "Perguntas feitas uma vez por dia de trading e conta.",
   "questionsPosition": "Questionário de posição",
   "questionsPositionDesc": "Perguntas feitas em cada trade / posição.",
-  "questionnaire": "Questionário"
+  "questionnaire": "Questionário",
+  "emailChangePending": "Um link de confirmação foi enviado para {{email}}. O seu endereço atual continua ativo até o link ser confirmado (válido 24 h).",
+  "emailChangePasswordRequired": "Introduza a sua palavra-passe atual para alterar o email.",
+  "emailChangeResend": "Reenviar email",
+  "emailChangeResent": "Um novo link foi enviado para {{email}}.",
+  "emailChangeResendError": "Não foi possível reenviar o link de confirmação."
 }

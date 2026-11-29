@@ -135,6 +135,11 @@ def _qr_data_url(otpauth_uri: str) -> str:
 @transaction.atomic
 def begin_totp_setup(user: User, *, exclude_jti: Optional[str] = None) -> dict[str, str]:
     del exclude_jti  # sessions non révoquées au begin
+    if TotpDevice.objects.select_for_update().filter(user=user, enabled=True).exists():
+        raise AccountSecurityError(
+            'Le 2FA est déjà actif. Désactivez-le avec un code 2FA avant de le reconfigurer.',
+            code='totp_already_enabled',
+        )
     secret = pyotp.random_base32()
     TotpDevice.objects.filter(user=user).delete()
     TotpDevice.objects.create(

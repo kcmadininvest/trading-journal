@@ -34,6 +34,16 @@ urlpatterns = [
         views.PasswordResetConfirmView.as_view(),
         name='password_reset_confirm',
     ),
+    path(
+        'auth/email-change/confirm/',
+        views.EmailChangeConfirmView.as_view(),
+        name='email_change_confirm',
+    ),
+    path(
+        'auth/email-change/resend/',
+        views.EmailChangeResendView.as_view(),
+        name='email_change_resend',
+    ),
 
     # Récupération 2FA
     path(

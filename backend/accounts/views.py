@@ -3,6 +3,7 @@ from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.throttling import AnonRateThrottle
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.tokens import RefreshToken, AccessToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
@@ -219,22 +220,20 @@ class UserRegistrationView(APIView):
             if serializer.is_valid():
                 user = cast(User, serializer.save())
                 
-                # Détecter la langue depuis les headers ou les données de la requête
-                language = None
-                if 'language' in request.data:
-                    language = request.data.get('language')
-                elif 'Accept-Language' in request.headers:
-                    # Extraire la langue principale depuis Accept-Language
-                    accept_lang = request.headers.get('Accept-Language', '').split(',')[0].split('-')[0].lower()
-                    if accept_lang in ['fr', 'en', 'es', 'de', 'it', 'pt', 'ja', 'ko', 'zh']:
-                        language = accept_lang
-                
+                from .email_language import resolve_email_language
+
+                # Hors connexion : langue navigateur / body (pas encore de préférence fiable)
+                language = resolve_email_language(
+                    request=request,
+                    user=user,
+                    authenticated=False,
+                )
+
                 # Créer un token d'activation
                 try:
                     activation_token = create_activation_token(user)
-                    
-                    # Envoyer l'email d'activation avec la langue détectée
-                    email_sent = send_activation_email(user, activation_token, language=language or 'fr')
+
+                    email_sent = send_activation_email(user, activation_token, language=language)
                     
                     if not email_sent:
                         # Si l'email n'a pas pu être envoyé, on retourne quand même un succès
@@ -462,11 +461,12 @@ class ResendActivationEmailView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
             
-            # Créer un nouveau token d'activation
+            from .email_language import resolve_email_language
+
             activation_token = create_activation_token(user)
-            
-            # Envoyer l'email d'activation
-            email_sent = send_activation_email(user, activation_token)
+            # Endpoint public : langue navigateur
+            language = resolve_email_language(request=request, user=user, authenticated=False)
+            email_sent = send_activation_email(user, activation_token, language=language)
             
             if not email_sent:
                 return Response(
@@ -493,6 +493,55 @@ class ResendActivationEmailView(APIView):
             )
 
 
+def _refresh_jti_from_request(request):
+    refresh_cookie = request.COOKIES.get(REFRESH_COOKIE_NAME)
+    if not refresh_cookie:
+        return None
+    try:
+        return str(RefreshToken(refresh_cookie).get('jti') or '') or None
+    except Exception:
+        return None
+
+
+class EmailChangeConfirmView(APIView):
+    """Confirmation du changement d'email via le lien reçu sur la nouvelle adresse."""
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [PasswordResetConfirmThrottle]
+
+    def post(self, request):
+        from .email_change import EmailChangeError, confirm_email_change
+
+        try:
+            user = confirm_email_change(
+                request.data.get('token'),
+                exclude_jti=_refresh_jti_from_request(request),
+            )
+        except EmailChangeError as exc:
+            return Response({'detail': exc.message}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'message': 'Votre adresse email a été modifiée.',
+            'email': user.email,
+        })
+
+
+class EmailChangeResendView(APIView):
+    """Renvoi du lien de confirmation vers la nouvelle adresse (demande déjà en attente)."""
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [PasswordResetThrottle]
+
+    def post(self, request):
+        from .email_change import EmailChangeError, resend_email_change_confirmation
+
+        try:
+            change_request = resend_email_change_confirmation(request.user)
+        except EmailChangeError as exc:
+            return Response({'detail': exc.message}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'message': 'Un nouveau lien de confirmation a été envoyé.',
+            'email_change_pending': change_request.new_email,
+        })
+
+
 class UserProfileView(APIView):
     """
     Vue pour récupérer, mettre à jour et supprimer le profil utilisateur
@@ -505,28 +554,52 @@ class UserProfileView(APIView):
 
     def put(self, request):
         from .serializers import UserFullUpdateSerializer
-        # Autoriser la modification de l'email pour les utilisateurs normaux
+
+        user = request.user
         update_data = request.data.copy()
-        if 'email' in update_data and request.user.role == 'user':
-            # Vérifier que l'email n'est pas déjà utilisé
-            email = update_data['email']
-            if User.objects.filter(email=email).exclude(id=request.user.id).exists():
+        current_password = update_data.pop('current_password', None)
+        if isinstance(current_password, list):
+            current_password = current_password[0] if current_password else None
+        new_email = update_data.get('email')
+        if isinstance(new_email, str):
+            new_email = new_email.strip()
+            update_data['email'] = new_email
+        old_email = user.email
+        email_changed = isinstance(new_email, str) and new_email.lower() != (old_email or '').lower()
+
+        if email_changed:
+            if not current_password or not user.check_password(current_password):
+                security_logger.warning('Changement d\'email refusé (mot de passe) — user_id=%s', user.pk)
+                return Response(
+                    {'current_password': ['Mot de passe actuel requis pour modifier l\'email.']},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if User.objects.filter(email__iexact=new_email).exclude(pk=user.pk).exists():
                 return Response(
                     {'email': ['Cet email est déjà utilisé par un autre compte.']},
-                    status=status.HTTP_400_BAD_REQUEST
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
-            request.user.email = email
-            request.user.save()
-            update_data.pop('email', None)
-        
-        serializer = UserFullUpdateSerializer(request.user, data=update_data, partial=True, context={'request': request})
-        if serializer.is_valid():
-            serializer.save()
-            return Response({
-                'message': 'Profil mis à jour avec succès',
-                'user': UserProfileSerializer(request.user).data
-            })
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = UserFullUpdateSerializer(user, data=update_data, partial=True, context={'request': request})
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        # L'email n'est jamais écrit ici : il ne change qu'à la confirmation du lien.
+        validated_email = serializer.validated_data.pop('email', None)
+        serializer.save()
+
+        if email_changed:
+            from .email_change import request_email_change
+
+            request_email_change(user, validated_email)
+
+        user_data = UserProfileSerializer(user).data
+        payload = {
+            'message': 'Profil mis à jour avec succès',
+            'user': user_data,
+        }
+        if email_changed:
+            payload['email_change_pending'] = validated_email
+        return Response(payload)
 
     def delete(self, request):
         """
@@ -612,14 +685,15 @@ class PasswordResetRequestView(APIView):
                 return Response(generic, status=status.HTTP_200_OK)
 
         try:
+            from .email_language import resolve_email_language
+
             reset_token = create_password_reset_token(user)
-            language = None
-            if 'language' in request.data:
-                language = request.data.get('language')
-            elif 'Accept-Language' in request.headers:
-                accept_lang = request.headers.get('Accept-Language', '').split(',')[0].split('-')[0].lower()
-                if accept_lang in ['fr', 'en', 'es', 'de', 'it', 'pt', 'ja', 'ko', 'zh']:
-                    language = accept_lang
+            # Hors connexion : langue navigateur (ignore la préférence compte)
+            language = resolve_email_language(
+                request=request,
+                user=user,
+                authenticated=False,
+            )
             send_password_reset_email(user, reset_token, language=language)
         except Exception as e:
             logger.error('Erreur demande reset password: %s', e, exc_info=True)
@@ -1135,13 +1209,43 @@ def session_info(request):
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def extend_session(request):
-    """Étend la session en émettant de nouveaux cookies JWT."""
+    """
+    Étend la session en faisant tourner le refresh du cookie (comme /token/refresh/).
+
+    Un refresh révoqué (logout, changement de mot de passe, révocation de session)
+    ne permet donc pas de réobtenir une session avec le seul access token restant.
+    """
     from datetime import datetime, timedelta
+    from rest_framework_simplejwt.serializers import TokenRefreshSerializer
     from rest_framework_simplejwt.settings import api_settings as jwt_api_settings
 
+    invalid_session = Response(
+        {'error': 'Session expirée ou révoquée, reconnectez-vous.'},
+        status=status.HTTP_401_UNAUTHORIZED,
+    )
+    cookie_refresh = request.COOKIES.get(REFRESH_COOKIE_NAME)
+    if not cookie_refresh:
+        return invalid_session
     try:
-        refresh = RefreshToken.for_user(request.user)
-        access_token = refresh.access_token
+        current_refresh = RefreshToken(cookie_refresh)
+    except TokenError:
+        return invalid_session
+    if str(current_refresh.get(jwt_api_settings.USER_ID_CLAIM)) != str(request.user.pk):
+        security_logger.warning(
+            'extend_session: refresh cookie d\'un autre utilisateur (user_id=%s)',
+            request.user.pk,
+        )
+        return invalid_session
+
+    serializer = TokenRefreshSerializer(data={'refresh': cookie_refresh})
+    try:
+        serializer.is_valid(raise_exception=True)
+    except (TokenError, InvalidToken, AuthenticationFailed):
+        return invalid_session
+
+    try:
+        access_token = serializer.validated_data['access']
+        refresh = serializer.validated_data.get('refresh', cookie_refresh)
         now = datetime.now()
         access_lifetime = jwt_api_settings.ACCESS_TOKEN_LIFETIME
         refresh_lifetime = jwt_api_settings.REFRESH_TOKEN_LIFETIME
@@ -1161,7 +1265,7 @@ def extend_session(request):
             },
             'message': 'Session étendue avec succès',
         })
-        set_jwt_cookies(response, access=str(access_token), refresh=str(refresh))
+        set_jwt_cookies(response, access=access_token, refresh=refresh)
         return response
     except Exception as e:
         logger.warning('extend_session: %s', e)

@@ -231,5 +231,10 @@
   "questionsDayDesc": "Fragen, die einmal pro Handelstag und Konto gestellt werden.",
   "questionsPosition": "Positionsfragebogen",
   "questionsPositionDesc": "Fragen zu jedem Trade / jeder Position.",
-  "questionnaire": "Fragebogen"
+  "questionnaire": "Fragebogen",
+  "emailChangePending": "Ein Bestätigungslink wurde an {{email}} gesendet. Ihre aktuelle Adresse bleibt aktiv, bis der Link bestätigt wird (24 Std. gültig).",
+  "emailChangePasswordRequired": "Geben Sie Ihr aktuelles Passwort ein, um die E-Mail-Adresse zu ändern.",
+  "emailChangeResend": "E-Mail erneut senden",
+  "emailChangeResent": "Ein neuer Link wurde an {{email}} gesendet.",
+  "emailChangeResendError": "Der Bestätigungslink konnte nicht erneut gesendet werden."
 }

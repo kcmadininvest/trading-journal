@@ -197,15 +197,26 @@ class UserProfileSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(source='get_full_name', read_only=True)
     is_admin = serializers.BooleanField(read_only=True)
     is_regular_user = serializers.BooleanField(read_only=True)
-    
+    email_change_pending = serializers.SerializerMethodField()
+
     class Meta:
         model = User
         fields = (
             'id', 'email', 'username', 'first_name', 'last_name',
             'full_name', 'role', 'is_verified', 'is_active',
-            'is_admin', 'is_regular_user', 'created_at', 'updated_at'
+            'is_admin', 'is_regular_user', 'email_change_pending',
+            'created_at', 'updated_at',
         )
-        read_only_fields = ('id', 'role', 'is_verified', 'created_at', 'updated_at')
+        read_only_fields = (
+            'id', 'role', 'is_verified', 'email_change_pending',
+            'created_at', 'updated_at',
+        )
+
+    def get_email_change_pending(self, obj):
+        from .email_change import get_pending_email_change
+
+        pending = get_pending_email_change(obj)
+        return pending.new_email if pending else None
 
 
 class UserUpdateSerializer(serializers.ModelSerializer):

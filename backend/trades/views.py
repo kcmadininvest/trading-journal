@@ -1,5 +1,5 @@
 from rest_framework import viewsets, permissions, status
-from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.db.models import Sum, Count, Avg, Max, Min, F, Value, CharField, Q, Case, When, DecimalField, ExpressionWrapper
@@ -4640,8 +4640,22 @@ def dashboard_activity_summary(request):
 
 
 def _parse_market_holidays_markets(request, default: str = 'XNYS,XPAR,XLON,XTKS') -> List[str]:
-    markets_param = request.GET.get('markets', default)
-    return [m.strip() for m in markets_param.split(',') if m.strip()]
+    """
+    Liste blanche : un code inconnu ne doit ni déclencher de calcul de calendrier
+    ni créer d'entrée de cache (endpoint public).
+    """
+    from .market_holidays import MARKET_TIMEZONES
+
+    def _clean(raw: str) -> List[str]:
+        out: List[str] = []
+        for part in raw.split(',')[: len(MARKET_TIMEZONES) * 2]:
+            code = part.strip().upper()
+            if code in MARKET_TIMEZONES and code not in out:
+                out.append(code)
+        return out
+
+    markets = _clean(request.GET.get('markets', default))
+    return markets or _clean(default)
 
 
 def _compute_market_holidays_today_payload(markets: List[str]) -> Dict[str, Any]:
@@ -4724,7 +4738,6 @@ def _market_holidays_bundle_response(request):
 
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
-@throttle_classes([])
 def market_holidays(request):
     """
     Retourne les prochains jours fériés et demi-journées des marchés boursiers (NYSE et Euronext).
@@ -4765,7 +4778,6 @@ def market_holidays(request):
 
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
-@throttle_classes([])
 def market_holidays_today(request):
     """
     Pour chaque marché : date locale « aujourd'hui » et jour férié fermé toute la journée (calcul léger).

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Activate your account</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f4f4f4; }
+        .container { background-color: #ffffff; padding: 30px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
+        .header { text-align: center; margin-bottom: 30px; }
+        .header h1 { color: #2563eb; margin: 0; }
+        .content { margin-bottom: 30px; }
+        .button { display: inline-block; padding: 16px 40px; background-color: #2563eb; color: #ffffff !important; text-decoration: none; border-radius: 8px; margin: 20px 0; text-align: center; font-size: 16px; font-weight: bold; font-family: 'Inter', Arial, sans-serif; letter-spacing: 0.5px; box-shadow: 0 2px 4px rgba(0,0,0,0.2); border: 2px solid #2563eb; min-width: 200px; }
+        .footer { margin-top: 30px; padding-top: 20px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #6b7280; text-align: center; }
+        .link { color: #2563eb; word-break: break-all; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+{% include 'emails/includes/logo.html' %}
+            <h1>Welcome to K&C Trading Journal!</h1>
+        </div>
+        <div class="content">
+            <p>Hello {{ user.first_name }},</p>
+            <p>Thank you for signing up. To complete your registration and activate your account, please click the button below:</p>
+            <div style="text-align: center; margin: 30px 0;">
+                <a href="{{ activation_url }}" class="button" style="color: #ffffff; text-decoration: none;">Activate my account</a>
+            </div>
+            <p>If the button does not work, copy and paste this link into your browser:</p>
+            <p class="link">{{ activation_url }}</p>
+            <p><strong>Important:</strong> This link is valid for 7 days. After that, you will need to request a new activation link.</p>
+        </div>
+        <div class="footer">
+            <p>If you did not create an account on our platform, you can ignore this email.</p>
+            <p>&copy; K&amp;C Trading Journal. All rights reserved.</p>
+        </div>
+    </div>
+</body>
+</html>

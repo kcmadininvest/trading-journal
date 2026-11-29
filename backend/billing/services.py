@@ -241,6 +241,33 @@ def process_checkout_completed(checkout_session_payload: Dict[str, Any]):
     )
 
 
+SUBSCRIPTION_EVENT_TYPES = frozenset({
+    'customer.subscription.created',
+    'customer.subscription.updated',
+    'customer.subscription.deleted',
+})
+
+
+def _is_stale_subscription_event(event: Dict[str, Any], subscription_id: str) -> bool:
+    """
+    Stripe ne garantit pas l'ordre de livraison : un événement plus ancien qu'un
+    événement déjà appliqué pour le même abonnement ne doit pas écraser son état.
+    """
+    created = event.get('created')
+    if not subscription_id or not isinstance(created, int):
+        return False
+    return (
+        StripeWebhookEvent.objects.filter(
+            processed=True,
+            event_type__in=SUBSCRIPTION_EVENT_TYPES,
+            payload__data__object__id=subscription_id,
+            payload__created__gt=created,
+        )
+        .exclude(event_id=event.get('id'))
+        .exists()
+    )
+
+
 @transaction.atomic
 def process_stripe_event(event: Dict[str, Any]) -> bool:
     event = _as_mapping(event)
@@ -249,17 +276,16 @@ def process_stripe_event(event: Dict[str, Any]) -> bool:
     if not event_id or not event_type:
         return False
 
-    existing = StripeWebhookEvent.objects.filter(event_id=event_id).first()
-    if existing and existing.processed:
-        return False
-
-    record, _ = StripeWebhookEvent.objects.get_or_create(
+    StripeWebhookEvent.objects.get_or_create(
         event_id=event_id,
         defaults={
             'event_type': event_type,
             'payload': event,
         },
     )
+    # Verrou de ligne : deux livraisons concurrentes du même événement sont sérialisées
+    # et la seconde voit processed=True une fois la première validée.
+    record = StripeWebhookEvent.objects.select_for_update().get(event_id=event_id)
     if record.processed:
         return False
 
@@ -267,12 +293,16 @@ def process_stripe_event(event: Dict[str, Any]) -> bool:
 
     if event_type == 'checkout.session.completed':
         process_checkout_completed(payload)
-    elif event_type in {
-        'customer.subscription.created',
-        'customer.subscription.updated',
-        'customer.subscription.deleted',
-    }:
-        upsert_subscription_from_payload(payload)
+    elif event_type in SUBSCRIPTION_EVENT_TYPES:
+        subscription_id = _as_mapping(payload).get('id') or ''
+        if _is_stale_subscription_event(event, subscription_id):
+            logger.info(
+                'Stripe event %s (%s) ignoré : plus ancien que le dernier état appliqué',
+                event_id,
+                event_type,
+            )
+        else:
+            upsert_subscription_from_payload(payload)
     elif event_type in {'invoice.payment_succeeded', 'invoice.payment_failed'}:
         subscription_payload = payload.get('subscription_details') or {}
         if isinstance(subscription_payload, dict) and subscription_payload.get('subscription'):
@@ -285,17 +315,20 @@ def process_stripe_event(event: Dict[str, Any]) -> bool:
     record.payload = event
     record.save(update_fields=['event_type', 'processed', 'processed_at', 'payload'])
 
-    try:
-        process_stripe_event_async.delay(event_id=event_id, event_type=event_type)
-    except Exception as exc:
-        # Ne jamais faire échouer le webhook Stripe si Redis/Celery est indisponible.
-        # Les mises à jour critiques d'abonnement sont déjà persistées en base.
-        logger.warning(
-            'Unable to enqueue Stripe async post-processing for event %s (%s): %s',
-            event_id,
-            event_type,
-            exc,
-        )
+    def _enqueue_post_processing() -> None:
+        try:
+            process_stripe_event_async.delay(event_id=event_id, event_type=event_type)
+        except Exception as exc:
+            # Ne jamais faire échouer le webhook Stripe si Redis/Celery est indisponible.
+            # Les mises à jour critiques d'abonnement sont déjà persistées en base.
+            logger.warning(
+                'Unable to enqueue Stripe async post-processing for event %s (%s): %s',
+                event_id,
+                event_type,
+                exc,
+            )
+
+    transaction.on_commit(_enqueue_post_processing)
     return True
 
 
