@@ -602,33 +602,12 @@ info "✅ Template copié avec les assets Vite référencés"
 [ ! -f "$TEMPLATE_DIR/logo192.png" ] && [ -f "$FRONTEND_DIR/public/logo192.png" ] && \cp -f "$FRONTEND_DIR/public/logo192.png" "$TEMPLATE_DIR/logo192.png"
 [ ! -f "$TEMPLATE_DIR/logo512.png" ] && [ -f "$FRONTEND_DIR/public/logo512.png" ] && \cp -f "$FRONTEND_DIR/public/logo512.png" "$TEMPLATE_DIR/logo512.png"
 
-# Créer les répertoires statiques Django s'ils n'existent pas
-info "📁 Création des répertoires statiques Django..."
+# STATIC_ROOT Django. Les copies manuelles sont faites après collectstatic --clear,
+# qui vide ce dossier (sinon robots.txt et la vérification Google seraient effacés).
+info "📁 Préparation du répertoire des fichiers statiques Django..."
 STATICFILES_DIR="$BACKEND_DIR/staticfiles"
-mkdir -p "$STATICFILES_DIR/assets"
-mkdir -p "$STATICFILES_DIR/static/media" 2>/dev/null || true
-
-# Copier les assets Vite (chunks JS/CSS hashés) pour collectstatic / fallback
-if [ -d "$FRONTEND_DIR/build/assets" ]; then
-    cp -r "$FRONTEND_DIR/build/assets/"* "$STATICFILES_DIR/assets/" 2>/dev/null || true
-    info "✅ Assets Vite copiés"
-fi
-
-# Copier robots.txt et autres fichiers racine si présents
-if [ -f "$FRONTEND_DIR/build/robots.txt" ]; then
-    cp "$FRONTEND_DIR/build/robots.txt" "$STATICFILES_DIR/" 2>/dev/null || true
-fi
-
-# Copier le fichier de vérification Google Search Console (s'il existe)
-if [ -f "$FRONTEND_DIR/build/google"*.html ]; then
-    GOOGLE_VERIFICATION_FILE=$(ls "$FRONTEND_DIR/build/google"*.html 2>/dev/null | head -1)
-    if [ ! -z "$GOOGLE_VERIFICATION_FILE" ]; then
-        cp "$GOOGLE_VERIFICATION_FILE" "$STATICFILES_DIR/" 2>/dev/null || true
-        info "✅ Fichier de vérification Google Search Console copié: $(basename "$GOOGLE_VERIFICATION_FILE")"
-    fi
-fi
-
-info "✅ Fichiers statiques préparés (assets Vite servis via Apache /assets/)"
+mkdir -p "$STATICFILES_DIR"
+info "✅ Répertoire staticfiles prêt (assets Vite servis via Apache /assets/)"
 
 # 8. 🔐 Vérification de la configuration WSGI
 info "Vérification de la configuration WSGI..."
@@ -725,16 +704,31 @@ python manage.py migrate --noinput
 info "✅ Migrations Django appliquées"
 
 # 12. 📊 Collecte des fichiers statiques Django
-info "Collecte des fichiers statiques Django..."
-python manage.py collectstatic --noinput
-info "✅ Fichiers statiques Django collectés"
+# --clear supprime les fichiers obsolètes (chunks hashés des MEP précédentes)
+# avant de recopier. Sans ce drapeau, STATIC_ROOT ré-accumule ces fichiers.
+info "Collecte des fichiers statiques Django (collectstatic --clear)..."
+python manage.py collectstatic --noinput --clear
+info "✅ Fichiers statiques Django collectés (anciens fichiers purgés)"
 
-# 12b. 📋 Copier les assets Vite APRÈS collectstatic (fallback Django)
-info "📋 Synchronisation des assets Vite..."
+# 12b. 📋 Recopier APRÈS --clear : repli Vite, robots.txt, vérification Google
+info "📋 Synchronisation des assets Vite et fichiers racine..."
+mkdir -p "$STATICFILES_DIR/assets"
+mkdir -p "$STATICFILES_DIR/static/media" 2>/dev/null || true
 if [ -d "$FRONTEND_DIR/build/assets" ]; then
-    mkdir -p "$STATICFILES_DIR/assets"
     cp -r "$FRONTEND_DIR/build/assets/"* "$STATICFILES_DIR/assets/" 2>/dev/null || true
     info "✅ Assets Vite synchronisés"
+fi
+
+if [ -f "$FRONTEND_DIR/build/robots.txt" ]; then
+    cp "$FRONTEND_DIR/build/robots.txt" "$STATICFILES_DIR/" 2>/dev/null || true
+fi
+
+if [ -f "$FRONTEND_DIR/build/google"*.html ]; then
+    GOOGLE_VERIFICATION_FILE=$(ls "$FRONTEND_DIR/build/google"*.html 2>/dev/null | head -1)
+    if [ ! -z "$GOOGLE_VERIFICATION_FILE" ]; then
+        cp "$GOOGLE_VERIFICATION_FILE" "$STATICFILES_DIR/" 2>/dev/null || true
+        info "✅ Fichier de vérification Google Search Console copié: $(basename "$GOOGLE_VERIFICATION_FILE")"
+    fi
 fi
 
 info "✅ Fichiers statiques synchronisés"
