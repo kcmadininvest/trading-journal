@@ -21,7 +21,7 @@ class DailyJournalImageSerializer(serializers.ModelSerializer):
         if not obj.image:
             return ''
         token = sign_journal_image_payload(obj.pk, obj.entry.user_id)
-        path = reverse('daily-journal-image-file', kwargs={'pk': obj.pk})
+        path = reverse('daily_journal:daily-journal-image-file', kwargs={'pk': obj.pk})
         query = urlencode({'s': token})
         relative = f'{path}?{query}'
         if request:

@@ -1,4 +1,5 @@
-from rolepermissions.roles import AbstractUserRole
+from django.db import transaction
+from rolepermissions.roles import AbstractUserRole, assign_role, clear_roles
 
 
 class User(AbstractUserRole):
@@ -44,3 +45,15 @@ class Admin(AbstractUserRole):
         'export_data': True,
         'manage_backups': True,
     }
+
+
+@transaction.atomic
+def sync_user_role(user) -> None:
+    """
+    Aligne les groupes et permissions django-role-permissions sur ``user.role``.
+
+    ``assign_role_to_user`` ne fait qu'ajouter : sans ``clear_roles``, un admin
+    rétrogradé conserverait le groupe et les permissions admin.
+    """
+    clear_roles(user)
+    assign_role(user, Admin if user.role == 'admin' else User)

@@ -11,6 +11,7 @@ from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.conf import settings
@@ -833,29 +834,25 @@ class AdminUserDetailView(generics.RetrieveUpdateDestroyAPIView):
                 status=status.HTTP_403_FORBIDDEN
             )
         
-        # Récupérer l'utilisateur avant la mise à jour
+        from accounts.roles import sync_user_role
+
         user = self.get_object()
         old_role = user.role
-        
-        # Effectuer la mise à jour
-        response = super().update(request, *args, **kwargs)
-        
-        # Si le rôle a changé, mettre à jour les permissions django-role-permissions
+
+        with transaction.atomic():
+            response = super().update(request, *args, **kwargs)
+
+            # Resynchronisation systématique (même rôle inchangé) pour réparer un état groupes/role incohérent.
+            if response.status_code == 200 and 'role' in request.data:
+                user.refresh_from_db()
+                sync_user_role(user)
+
         if response.status_code == 200 and 'role' in request.data:
-            new_role = request.data['role']
-            if old_role != new_role:
-                try:
-                    from accounts.roles import Admin, User as UserRole
-                    
-                    if new_role == 'admin':
-                        Admin.assign_role_to_user(user)
-                    else:
-                        UserRole.assign_role_to_user(user)
-                    
-                    print(f"Permissions mises à jour pour {user.email}: {old_role} → {new_role}")
-                except Exception as e:
-                    print(f"Erreur lors de la mise à jour des permissions pour {user.email}: {e}")
-        
+            security_logger.info(
+                'Rôle synchronisé pour user_id=%s : %s -> %s (par user_id=%s)',
+                user.pk, old_role, user.role, request.user.pk,
+            )
+
         return response
     
     def destroy(self, request, *args, **kwargs):
