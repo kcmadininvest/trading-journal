@@ -1,3 +1,6 @@
+import os
+import uuid
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -29,7 +32,8 @@ SHOW_IF_MAX_CONDITIONS = 10
 
 def daily_journal_image_path(instance, filename: str) -> str:
     entry_date = instance.entry.date
-    return f"daily_journal/{entry_date.strftime('%Y/%m')}/{filename}"
+    extension = os.path.splitext(filename)[1].lower()
+    return f"daily_journal/{entry_date.strftime('%Y/%m')}/{uuid.uuid4().hex}{extension}"
 
 
 class DailyJournalEntry(models.Model):

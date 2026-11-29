@@ -1,7 +1,8 @@
-import mimetypes
+import os
 from collections import defaultdict
 
 from django.core import signing
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Max, Prefetch
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
@@ -19,6 +20,14 @@ from .serializers import (
     DailyJournalImageSerializer,
     DailyJournalImageUpdateSerializer,
 )
+from .validators import validate_journal_image
+
+JOURNAL_IMAGE_CONTENT_TYPES = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+}
 
 
 class DailyJournalEntryViewSet(viewsets.ModelViewSet):
@@ -118,6 +127,15 @@ class DailyJournalEntryViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # objects.create() n'exécute pas les validateurs du champ : validation explicite obligatoire.
+        try:
+            validate_journal_image(image)
+        except DjangoValidationError as exc:
+            return Response(
+                {'error': ' '.join(exc.messages)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         max_order = entry.images.aggregate(max_order=Max('order')).get('max_order') or 0
         journal_image = DailyJournalImage.objects.create(
             entry=entry,
@@ -175,8 +193,16 @@ def serve_journal_image_file(request, pk: int):
     if not journal_image.image:
         return Response(status=status.HTTP_404_NOT_FOUND)
 
-    content_type, _ = mimetypes.guess_type(journal_image.image.name)
+    # Fichiers hérités d'avant la validation à l'upload : jamais servis s'ils ne sont pas des images.
+    extension = os.path.splitext(journal_image.image.name)[1].lower()
+    content_type = JOURNAL_IMAGE_CONTENT_TYPES.get(extension)
+    if content_type is None:
+        return Response(status=status.HTTP_404_NOT_FOUND)
+
     file_handle = journal_image.image.open('rb')
-    response = FileResponse(file_handle, content_type=content_type or 'application/octet-stream')
+    response = FileResponse(file_handle, content_type=content_type)
     response['Cache-Control'] = 'private, max-age=3600'
+    response['X-Content-Type-Options'] = 'nosniff'
+    response['Content-Disposition'] = 'inline'
+    response['Content-Security-Policy'] = "default-src 'none'; sandbox"
     return response

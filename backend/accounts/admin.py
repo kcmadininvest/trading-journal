@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils.translation import gettext_lazy as _
+from .roles import sync_user_role
 from .models import (
     User,
     UserPreferences,
@@ -46,6 +47,11 @@ class UserAdmin(BaseUserAdmin):
         if obj:  # Édition d'un utilisateur existant
             return self.readonly_fields + ('email',)
         return self.readonly_fields
+
+    def save_related(self, request, form, formsets, change):
+        # Après la sauvegarde des groupes du formulaire, sinon ils écraseraient la synchronisation.
+        super().save_related(request, form, formsets, change)
+        sync_user_role(form.instance)
 
 
 @admin.register(UserPreferences)

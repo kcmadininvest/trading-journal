@@ -45,7 +45,9 @@ export default defineConfig({
       // Qualif Daphne écoute typiquement 8001 (voir start-daphne.sh)
       '/api': {
         target: process.env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:8001',
-        changeOrigin: true,
+        // Conserver le Host du navigateur : Django construit les URLs absolues signées (screenshots,
+        // images du journal) avec ; sinon elles pointent vers 127.0.0.1:8001, injoignable via le tunnel.
+        changeOrigin: false,
       },
       '/media': {
         target: process.env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:8001',
