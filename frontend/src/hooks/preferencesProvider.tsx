@@ -5,7 +5,7 @@
 import { useState, useEffect, useCallback, createContext } from 'react';
 import { Chart } from 'chart.js';
 import userService, { UserPreferences } from '../services/userService';
-import { changeLanguage } from '../i18n/config';
+import { changeLanguage, isMarketingLocalePath } from '../i18n/config';
 import { authService } from '../services/auth';
 import i18n from '../i18n/config';
 import { useBootstrap } from './useBootstrap';
@@ -145,7 +145,11 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
     } catch {
       /* ignore */
     }
-    if (prefs.language && prefs.language !== i18n.language?.split('-')[0]) {
+    if (
+      prefs.language
+      && prefs.language !== i18n.language?.split('-')[0]
+      && !(typeof window !== 'undefined' && isMarketingLocalePath(window.location.pathname))
+    ) {
       changeLanguage(prefs.language);
     }
   }, []);
@@ -246,6 +250,9 @@ export const PreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Mais seulement si l'utilisateur est authentifié (pour respecter la détection du navigateur si non authentifié)
   useEffect(() => {
     if (!preferences.language || !authService.isAuthenticated()) {
+      return;
+    }
+    if (typeof window !== 'undefined' && isMarketingLocalePath(window.location.pathname)) {
       return;
     }
     const i18nCode = i18n.language?.split('-')[0];

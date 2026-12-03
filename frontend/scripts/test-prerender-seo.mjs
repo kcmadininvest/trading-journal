@@ -150,6 +150,41 @@ assert(count === 1, 'idempotent: un seul organization-schema');
 const loaded = loadOrganizationSchemaJson(path.join(FRONTEND_ROOT, 'public'));
 assert(loaded.includes('Organization') || JSON.parse(loaded)['@type'] === 'Organization', 'loadOrganizationSchemaJson');
 
+const { generatePrerenderedHTML } = require('./ssr-server.js');
+
+function linkHref(html, hreflang) {
+  const re = new RegExp(
+    `<link\\s+rel=["']alternate["']\\s+hreflang=["']${hreflang}["']\\s+href=["']([^"']+)["']`,
+    'i',
+  );
+  const match = html.match(re);
+  return match ? match[1] : '';
+}
+
+function pathOf(url) {
+  return new URL(url).pathname;
+}
+
+const enHtml = await generatePrerenderedHTML('/', 'en', '');
+const frHtml = await generatePrerenderedHTML('/fr', 'fr', '');
+
+assert(!/noindex/i.test(enHtml), 'accueil EN: indexable');
+assert(/<html\s+lang=["']en["']/i.test(enHtml), 'accueil EN: lang');
+assert(/Free Trading Journal/.test(enHtml), 'accueil EN: titre');
+assert(pathOf(linkHref(enHtml, 'fr')) === '/fr', 'accueil EN: hreflang fr');
+assert(pathOf(linkHref(enHtml, 'en')) === '/', 'accueil EN: hreflang en');
+assert(pathOf(linkHref(enHtml, 'es')) === '/es', 'accueil EN: hreflang es');
+assert(pathOf(linkHref(enHtml, 'de')) === '/de', 'accueil EN: hreflang de');
+assert(pathOf(linkHref(enHtml, 'pt')) === '/pt', 'accueil EN: hreflang pt');
+assert(pathOf(linkHref(enHtml, 'x-default')) === '/', 'accueil EN: x-default');
+
+assert(!/noindex/i.test(frHtml), 'accueil FR: indexable');
+assert(/<html\s+lang=["']fr["']/i.test(frHtml), 'accueil FR: lang');
+assert(/Journal de Trading Gratuit/.test(frHtml), 'accueil FR: titre');
+assert(pathOf(linkHref(frHtml, 'x-default')) === '/', 'accueil FR: x-default');
+const frCanonical = frHtml.match(/rel=["']canonical["']\s+href=["']([^"']+)["']/i);
+assert(!!frCanonical && pathOf(frCanonical[1]) === '/fr', 'accueil FR: canonical /fr');
+
 if (failed > 0) {
   console.error(`\n${failed} assertion(s) failed`);
   process.exit(1);

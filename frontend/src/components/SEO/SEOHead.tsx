@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { marketingHomePath, normalizePathname } from '../../i18n/config';
 
 interface SEOHeadProps {
   title?: string;
@@ -35,33 +36,20 @@ const SEOHead: React.FC<SEOHeadProps> = ({
   const rawBaseUrl = import.meta.env.VITE_BASE_URL || (typeof window !== 'undefined' ? window.location.origin : 'https://app.kctradingjournal.com');
   const baseUrl = ensureHttps(rawBaseUrl);
   
-  // Construire l'URL canonique en HTTPS.
-  // La home canonique doit rester la racine `/` pour éviter les doublons `/?lang=xx`.
+  // Canonique HTTPS, sans requête ni ancre.
+  // Les vitrines `/`, `/fr`, `/es`, `/de`, `/pt` restent chacune leur propre URL.
   const cleanCanonicalUrl = (() => {
     try {
       const urlObj = new URL(ensureHttps(url));
-      const isHomePage = urlObj.pathname === '/' || urlObj.pathname === '';
-
-      if (isHomePage) {
-        urlObj.search = '';
-      } else {
-        urlObj.search = '';
+      const path = normalizePathname(urlObj.pathname);
+      if (path === '/' || path === '/fr' || path === '/es' || path === '/de' || path === '/pt') {
+        urlObj.pathname = path;
       }
+      urlObj.search = '';
       urlObj.hash = '';
       return urlObj.toString();
     } catch {
-      // Fallback si l'URL n'est pas valide
-      const safeUrl = ensureHttps(url).split('#')[0];
-      const match = safeUrl.match(/^(.+?)(\?lang=(fr|en|es|de|pt))?$/i);
-      if (!match) {
-        return ensureHttps(url).split('?')[0].split('#')[0];
-      }
-      const [, basePart, langPart = ''] = match;
-      const isHomeUrl = /https?:\/\/[^/]+\/?$/i.test(basePart);
-      if (isHomeUrl && langPart) {
-        return `${basePart.replace(/\?$/, '')}${langPart}`;
-      }
-      return basePart;
+      return ensureHttps(url).split('?')[0].split('#')[0];
     }
   })();
   const canonicalUrl = cleanCanonicalUrl;
@@ -116,17 +104,10 @@ const SEOHead: React.FC<SEOHeadProps> = ({
       updateMetaTag('keywords', keywords);
     }
 
-    const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+    const currentPath = typeof window !== 'undefined' ? normalizePathname(window.location.pathname) : '';
+    const isMarketingHome = currentPath === '/' || currentPath === '/fr' || currentPath === '/es' || currentPath === '/de' || currentPath === '/pt';
 
-    // Robots
-    // Les URLs home avec `?lang=` sont des variantes non canoniques de `/`.
-    const isHomePage = currentPath === '/' || currentPath === '' || currentPath === '/#';
-    const hasHomeLangQuery = (() => {
-      if (typeof window === 'undefined') return false;
-      const langParam = new URLSearchParams(window.location.search).get('lang');
-      return isHomePage && !!langParam && ['fr', 'en', 'es', 'de', 'pt'].includes(langParam);
-    })();
-    updateMetaTag('robots', noindex || hasHomeLangQuery ? 'noindex, follow' : 'index, follow');
+    updateMetaTag('robots', noindex ? 'noindex, follow' : 'index, follow');
     
     // Content-Language pour indiquer la langue du contenu
     updateMetaTag('content-language', currentLang);
@@ -196,9 +177,9 @@ const SEOHead: React.FC<SEOHeadProps> = ({
     
     // URLs selon la page et la langue
     const getUrlForLanguage = (lang: string): string => {
-      // Page d'accueil: canonical unique sur `/`, pas d'alternates query-string.
-      if (currentPath === '/' || currentPath === '' || currentPath === '/#') {
-        return `${baseUrl}/`;
+      if (isMarketingHome) {
+        const homePath = marketingHomePath(lang);
+        return homePath === '/' ? `${baseUrl}/` : `${baseUrl}${homePath}`;
       }
       
       // Page À Propos
@@ -237,15 +218,15 @@ const SEOHead: React.FC<SEOHeadProps> = ({
     const existingHreflangs = document.querySelectorAll('link[rel="alternate"][hreflang]');
     existingHreflangs.forEach((link) => link.remove());
 
-    // Home: hreflang fr/en/es/de/pt + x-default tous vers `/` (pas de ?lang=).
-    // Marketing: hreflang réciproques par slug + x-default FR.
+    // Accueil : hreflang réciproques, x-default = `/` (anglais).
+    // À propos / Fonctionnalités : hreflang réciproques, x-default FR.
     languages.forEach((lang) => {
       const langUrl = getUrlForLanguage(lang);
       updateLinkTag('alternate', langUrl, lang);
     });
     updateLinkTag(
       'alternate',
-      isHomePage ? `${baseUrl}/` : getUrlForLanguage('fr'),
+      isMarketingHome ? `${baseUrl}/` : getUrlForLanguage('fr'),
       'x-default'
     );
 

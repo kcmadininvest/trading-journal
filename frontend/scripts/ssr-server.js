@@ -38,11 +38,11 @@ const PRERENDER_DIR = path.join(BUILD_DIR, 'prerendered');
 
 // Pages à pré-rendre
 const PAGES_TO_PRERENDER = [
-  { path: '/', lang: 'fr' },
   { path: '/', lang: 'en' },
-  { path: '/', lang: 'es' },
-  { path: '/', lang: 'de' },
-  { path: '/', lang: 'pt' },
+  { path: '/fr', lang: 'fr' },
+  { path: '/es', lang: 'es' },
+  { path: '/de', lang: 'de' },
+  { path: '/pt', lang: 'pt' },
   { path: '/a-propos', lang: 'fr' },
   { path: '/about', lang: 'en' },
   { path: '/acerca-de', lang: 'es' },
@@ -256,10 +256,16 @@ async function generatePrerenderedHTML(route, lang, query = '') {
       html = html.replace(xDefaultRegex, `<link rel="alternate" hreflang="x-default" href="${xDefaultHref}" />`);
     };
 
-    // Home: toutes les langues pointent vers `/` (canonical unique).
-    if (route === '/') {
+    const homeRoutes = ['/', '/fr', '/es', '/de', '/pt'];
+    if (homeRoutes.includes(route)) {
       replaceHreflangBlock(
-        { fr: `${baseUrl}/`, en: `${baseUrl}/`, es: `${baseUrl}/`, de: `${baseUrl}/`, pt: `${baseUrl}/` },
+        {
+          fr: `${baseUrl}/fr`,
+          en: `${baseUrl}/`,
+          es: `${baseUrl}/es`,
+          de: `${baseUrl}/de`,
+          pt: `${baseUrl}/pt`,
+        },
         `${baseUrl}/`
       );
     } else if (aboutRoutes.includes(route)) {
@@ -319,6 +325,14 @@ async function prerenderAllPages() {
   if (!fs.existsSync(PRERENDER_DIR)) {
     fs.mkdirSync(PRERENDER_DIR, { recursive: true });
   }
+
+  // Anciens shells `?lang=` : ne doivent plus servir `/` ni poser noindex.
+  for (const staleName of ['index.html', 'index.fr.html', 'index.en.html', 'index.es.html', 'index.de.html', 'index.pt.html']) {
+    const stalePath = path.join(PRERENDER_DIR, staleName);
+    if (fs.existsSync(stalePath)) {
+      fs.unlinkSync(stalePath);
+    }
+  }
   
   // Pré-rendre toutes les pages
   for (const page of PAGES_TO_PRERENDER) {
@@ -331,39 +345,19 @@ async function prerenderAllPages() {
         fs.mkdirSync(outputDir, { recursive: true });
       }
       
-      // Déterminer le nom du fichier
-      let filename = 'index.html';
+      // `/` anglais indexable = build/index.html (pas prerendered/index.html,
+      // sinon Apache le servirait à la place du canonique).
       if (page.path === '/') {
-        filename = `index.${page.lang}.html`;
-      }
-
-      // Les shells home par langue (index.pt.html, …) ne sont servis que via ?lang=
-      // → noindex dans le HTML en plus du X-Robots-Tag Apache.
-      let htmlToWrite = html;
-      if (page.path === '/') {
-        htmlToWrite = html.replace(
-          /<meta\s+name=["']robots["']\s+content=["'][^"']*["']\s*\/?>/i,
-          '<meta name="robots" content="noindex, follow" />'
-        );
-        if (!/<meta\s+name=["']robots["']/i.test(htmlToWrite)) {
-          htmlToWrite = htmlToWrite.replace(
-            '</head>',
-            '    <meta name="robots" content="noindex, follow" />\n  </head>'
-          );
-        }
-      }
-      
-      const outputPath = path.join(outputDir, filename);
-      fs.writeFileSync(outputPath, htmlToWrite, 'utf8');
-      
-      console.log(`✅ Pré-rendu généré: ${page.path} (${page.lang})`);
-      
-      // index.html canonique (URL `/`) reste indexable — FR par défaut après prerender
-      if (page.path === '/' && page.lang === 'fr') {
         const defaultIndexPath = path.join(BUILD_DIR, 'index.html');
         fs.writeFileSync(defaultIndexPath, html, 'utf8');
-        console.log(`✅ Fichier index.html par défaut mis à jour`);
+        console.log(`✅ Pré-rendu généré: / (en) → index.html`);
+        continue;
       }
+
+      const outputPath = path.join(outputDir, 'index.html');
+      fs.writeFileSync(outputPath, html, 'utf8');
+      
+      console.log(`✅ Pré-rendu généré: ${page.path} (${page.lang})`);
       
     } catch (error) {
       console.error(`❌ Erreur lors du pré-rendering de ${page.path} (${page.lang}):`, error.message);

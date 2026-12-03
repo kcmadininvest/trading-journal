@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { toast } from 'react-hot-toast/headless';
 import { useTranslation as useI18nTranslation } from 'react-i18next';
 import HomePage from './pages/HomePage';
+import { isMarketingLocalePath, marketingHomePath, normalizePathname } from './i18n/config';
 import DashboardPage from './pages/DashboardPage';
 import OrganizationSchema from './components/SEO/OrganizationSchema';
 import { Layout } from './components/layout';
@@ -538,8 +539,13 @@ function App() {
       const user = (event as CustomEvent).detail?.user;
       if (!user) return;
       void loadAppSettings();
-      setCurrentUser(user);
+      const path = normalizePathname(window.location.pathname);
+      if (path === '/fr' || path === '/es' || path === '/de' || path === '/pt' || path === '/en') {
+        window.location.assign('/#dashboard');
+        return;
+      }
       window.location.hash = 'dashboard';
+      setCurrentUser(user);
       setCurrentPage('dashboard');
     };
 
@@ -580,6 +586,29 @@ function App() {
   const renderPage = () => {
     // Vérifier si on est sur la page d'activation
     const pathname = window.location.pathname;
+    const normalizedPath = normalizePathname(pathname);
+    if (normalizedPath === '/') {
+      const params = new URLSearchParams(window.location.search);
+      const langParam = params.get('lang');
+      const exactLangQuery = Array.from(params.keys()).length === 1
+        && !!langParam
+        && ['fr', 'en', 'es', 'de', 'pt'].includes(langParam);
+      if (exactLangQuery && langParam) {
+        window.location.replace(marketingHomePath(langParam));
+        return null;
+      }
+    }
+    if (normalizedPath === '/en') {
+      window.location.replace('/');
+      return null;
+    }
+    if (isMarketingLocalePath(pathname)) {
+      if (pathname !== normalizedPath) {
+        window.location.replace(normalizedPath);
+        return null;
+      }
+      return <LazyPage><HomePage /></LazyPage>;
+    }
     if (pathname === '/strategy-checklist') {
       if (!currentUser || lockedPremiumPages.has('strategies')) {
         return <SubscriptionRequiredPage onBackToDashboard={() => {

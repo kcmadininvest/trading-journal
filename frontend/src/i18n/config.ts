@@ -567,13 +567,50 @@ languageDetector.addDetector(customNavigatorLanguagesDetector);
 
 const SUPPORTED_UI_LANGS = ['fr', 'en', 'es', 'de', 'pt'] as const;
 
+const MARKETING_LOCALE_PATHS: Record<string, 'fr' | 'es' | 'de' | 'pt'> = {
+  '/fr': 'fr',
+  '/es': 'es',
+  '/de': 'de',
+  '/pt': 'pt',
+};
+
+export function normalizePathname(pathname: string): string {
+  if (!pathname || pathname === '/') return '/';
+  return pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+}
+
+/** `/fr`, `/es`, `/de`, `/pt`. `/` est l'accueil anglais et l'application connectée. */
+export function marketingLocaleFromPath(pathname: string): 'fr' | 'es' | 'de' | 'pt' | null {
+  return MARKETING_LOCALE_PATHS[normalizePathname(pathname)] ?? null;
+}
+
+export function isMarketingLocalePath(pathname: string): boolean {
+  return marketingLocaleFromPath(pathname) !== null;
+}
+
+/** Langue de la vitrine. `/` et tout autre chemin renvoient l'anglais. */
+export function languageForHomePath(pathname: string): 'fr' | 'en' | 'es' | 'de' | 'pt' {
+  return marketingLocaleFromPath(pathname) ?? 'en';
+}
+
+export function marketingHomePath(lang: string): string {
+  if (lang === 'fr' || lang === 'es' || lang === 'de' || lang === 'pt') return `/${lang}`;
+  return '/';
+}
+
 // Obtenir la langue initiale :
-// 1) `?lang=` si supporté
-// 2) choix explicite localStorage (visiteurs non authentifiés)
-// 3) navigateur
-// Après connexion, usePreferences écrase avec la préférence backend.
+// 1) chemin de vitrine `/fr` `/es` `/de` `/pt`
+// 2) `?lang=` si supporté
+// 3) choix explicite localStorage (visiteurs non authentifiés)
+// 4) navigateur
+// `/` n'impose pas l'anglais : l'application connectée y vit.
+// Après connexion, usePreferences écrase avec la préférence backend,
+// sauf sur une vitrine localisée.
 const getInitialLanguage = (): string => {
   if (typeof window !== 'undefined') {
+    const pathLang = marketingLocaleFromPath(window.location.pathname);
+    if (pathLang) return pathLang;
+
     const urlLang = new URLSearchParams(window.location.search).get('lang');
     if (urlLang && (SUPPORTED_UI_LANGS as readonly string[]).includes(urlLang)) {
       return urlLang;
@@ -623,5 +660,30 @@ i18n
 export const changeLanguage = (lang: string) => {
   return i18n.changeLanguage(lang);
 };
+
+/** Affiche `lang` sans écrire `i18nextLng`. Le sélecteur de la vitrine l'écrit lui-même. */
+export function applyLanguageWithoutPersisting(lang: string): void {
+  if (typeof window === 'undefined') return;
+  const key = 'i18nextLng';
+  let previous: string | null = null;
+  let readable = true;
+  try {
+    previous = window.localStorage.getItem(key);
+  } catch {
+    readable = false;
+  }
+  const restore = () => {
+    if (!readable) return;
+    try {
+      if (previous === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, previous);
+    } catch {
+      /* ignore */
+    }
+  };
+  const pending = i18n.changeLanguage(lang);
+  restore();
+  void Promise.resolve(pending).then(restore, restore);
+}
 
 export default i18n;

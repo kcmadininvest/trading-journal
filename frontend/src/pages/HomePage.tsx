@@ -3,7 +3,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import AuthModal from '../components/auth';
 import ContactModal from '../components/contact/ContactModal';
 import { useTranslation as useI18nTranslation } from 'react-i18next';
-import { changeLanguage } from '../i18n/config';
+import {
+  applyLanguageWithoutPersisting,
+  languageForHomePath,
+  marketingHomePath,
+  normalizePathname,
+} from '../i18n/config';
 import { SEOHead, SchemaMarkup } from '../components/SEO';
 import FeatureShowcase from '../components/marketing/FeatureShowcase';
 import {
@@ -34,6 +39,7 @@ const HomePage: React.FC = () => {
       en: '/features',
       es: '/funcionalidades',
       de: '/funktionen',
+      pt: '/recursos',
     };
     return urlMap[lang] || urlMap.fr;
   };
@@ -44,58 +50,45 @@ const HomePage: React.FC = () => {
       en: '/about',
       es: '/acerca-de',
       de: '/uber-uns',
+      pt: '/sobre',
     };
     return urlMap[lang] || urlMap.fr;
   };
   
-  // Utiliser i18n.language comme source de vérité unique
-  // i18next gère déjà localStorage automatiquement via LanguageDetector
-  const [currentLanguage, setCurrentLanguage] = useState<string>(() => {
-    return i18nInstance.language?.split('-')[0] || 'fr';
-  });
+  const marketingLang = languageForHomePath(window.location.pathname);
 
-  // Synchroniser currentLanguage avec i18n.language (source de vérité unique)
-  // i18next gère déjà localStorage automatiquement via LanguageDetector
+  // La langue affichée vient du chemin. Elle n'écrit ni le compte ni i18nextLng.
   useEffect(() => {
-    const handleLanguageChanged = (lng: string) => {
-      const langCode = lng.split('-')[0];
-      if (['fr', 'en', 'es', 'de', 'pt'].includes(langCode)) {
-        setCurrentLanguage(langCode);
-      }
-    };
-    
-    // Écouter les changements de langue
-    i18nInstance.on('languageChanged', handleLanguageChanged);
-    
-    // Utiliser la langue actuelle de i18n (détectée automatiquement)
-    // i18next a déjà fait la détection avec l'ordre: customNavigatorLanguages → localStorage → navigator
-    // customNavigatorLanguages utilise navigator.languages en premier (comme YouTube)
-    const currentLang = i18nInstance.language?.split('-')[0] || 'fr';
-    setCurrentLanguage(currentLang);
-    
-    // Nettoyer uniquement les paramètres inutiles en conservant `lang`
-    // pour préserver l'UX de changement de langue (non canonique pour le SEO).
-    if (window.location.search) {
-      const searchParams = new URLSearchParams(window.location.search);
-      const langParam = searchParams.get('lang');
-      const hasSupportedLang = !!langParam && ['fr', 'en', 'es', 'de', 'pt'].includes(langParam);
-
-      if (!hasSupportedLang) {
-        const newUrl = window.location.pathname;
-        window.history.replaceState({}, '', newUrl);
-      }
+    if (i18nInstance.language?.split('-')[0] !== marketingLang) {
+      applyLanguageWithoutPersisting(marketingLang);
     }
-    
-    return () => {
-      i18nInstance.off('languageChanged', handleLanguageChanged);
-    };
-  }, [i18nInstance]);
+
+    const path = normalizePathname(window.location.pathname);
+    const params = new URLSearchParams(window.location.search);
+    const langParam = params.get('lang');
+    const exactLangQuery = Array.from(params.keys()).length === 1
+      && !!langParam
+      && ['fr', 'en', 'es', 'de', 'pt'].includes(langParam);
+    if (path === '/' && exactLangQuery && langParam) {
+      window.location.replace(marketingHomePath(langParam));
+      return;
+    }
+    if (window.location.search) {
+      window.history.replaceState(null, '', path);
+    }
+  }, [i18nInstance, marketingLang]);
 
   const handleLanguageChange = (lang: string) => {
-    // changeLanguage() sauvegarde automatiquement dans localStorage via LanguageDetector
-    changeLanguage(lang);
-    setCurrentLanguage(lang);
+    try {
+      window.localStorage.setItem('i18nextLng', lang);
+    } catch {
+      /* localStorage indisponible */
+    }
     setIsLanguageDropdownOpen(false);
+    const target = marketingHomePath(lang);
+    if (normalizePathname(window.location.pathname) !== target) {
+      window.location.assign(target);
+    }
   };
 
   // Fermer les dropdowns quand on clique en dehors ou appuie sur Escape
@@ -159,11 +152,16 @@ const HomePage: React.FC = () => {
 
   const handleAuthSuccess = () => {
     setShowAuthModal(false);
+    const path = normalizePathname(window.location.pathname);
+    if (path === '/fr' || path === '/es' || path === '/de' || path === '/pt') {
+      window.location.assign('/#dashboard');
+      return;
+    }
     window.location.hash = 'dashboard';
   };
 
-  const baseUrl = import.meta.env.VITE_BASE_URL || window.location.origin;
-  const currentUrl = `${baseUrl}${window.location.pathname}`;
+  const baseUrl = (import.meta.env.VITE_BASE_URL || window.location.origin).replace(/\/$/, '');
+  const currentUrl = `${baseUrl}${marketingHomePath(marketingLang)}`;
   
   // Données SEO selon la langue (titres inchangés ; descriptions assouplies + modules)
   const seoData = {
@@ -194,15 +192,7 @@ const HomePage: React.FC = () => {
     },
   };
 
-  // Synchroniser currentLanguage avec i18n à chaque fois que i18n change
-  useEffect(() => {
-    const i18nLang = i18nInstance.language?.split('-')[0] || 'fr';
-    if (i18nLang !== currentLanguage && ['fr', 'en', 'es', 'de', 'pt'].includes(i18nLang)) {
-      setCurrentLanguage(i18nLang);
-    }
-  }, [i18nInstance.language, currentLanguage]);
-  
-  const currentSeo = seoData[currentLanguage as keyof typeof seoData] || seoData.fr;
+  const currentSeo = seoData[marketingLang] || seoData.en;
 
   return (
     <>
@@ -330,7 +320,7 @@ const HomePage: React.FC = () => {
             },
           };
         
-        const currentSchema = schemaData[currentLanguage as keyof typeof schemaData] || schemaData.fr;
+        const currentSchema = schemaData[marketingLang] || schemaData.en;
         
         return (
           <>
@@ -437,14 +427,14 @@ const HomePage: React.FC = () => {
                       key={option.value}
                       onClick={() => handleLanguageChange(option.value)}
                       className={`w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-blue-50 transition-colors duration-150 ${
-                        currentLanguage === option.value ? 'bg-blue-50 border-l-4 border-blue-600' : ''
+                        marketingLang === option.value ? 'bg-blue-50 border-l-4 border-blue-600' : ''
                       }`}
                     >
                       <span className="text-xl">{option.flag}</span>
-                      <span className={`font-medium ${currentLanguage === option.value ? 'text-blue-600' : 'text-gray-700'}`}>
+                      <span className={`font-medium ${marketingLang === option.value ? 'text-blue-600' : 'text-gray-700'}`}>
                         {option.label}
                       </span>
-                      {currentLanguage === option.value && (
+                      {marketingLang === option.value && (
                         <svg className="ml-auto w-5 h-5 text-blue-600" fill="currentColor" viewBox="0 0 20 20">
                           <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                         </svg>
@@ -518,14 +508,14 @@ const HomePage: React.FC = () => {
                       setIsMobileMenuOpen(false);
                     }}
                     className={`w-full flex items-center gap-3 px-4 py-3 text-left rounded-lg hover:bg-blue-50 transition-colors duration-150 ${
-                      currentLanguage === option.value ? 'bg-blue-50 border-l-4 border-blue-600' : ''
+                      marketingLang === option.value ? 'bg-blue-50 border-l-4 border-blue-600' : ''
                     }`}
                   >
                     <span className="text-xl">{option.flag}</span>
-                    <span className={`font-medium ${currentLanguage === option.value ? 'text-blue-600' : 'text-gray-700'}`}>
+                    <span className={`font-medium ${marketingLang === option.value ? 'text-blue-600' : 'text-gray-700'}`}>
                       {option.label}
                     </span>
-                    {currentLanguage === option.value && (
+                    {marketingLang === option.value && (
                       <svg className="ml-auto w-5 h-5 text-blue-600" fill="currentColor" viewBox="0 0 20 20">
                         <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                       </svg>
@@ -569,7 +559,7 @@ const HomePage: React.FC = () => {
         {/* Main Features Showcase */}
         <div className="mb-8 text-center">
           <a
-            href={getFeaturesUrl(currentLanguage)}
+            href={getFeaturesUrl(marketingLang)}
             className="inline-flex items-center gap-2 px-6 py-3 bg-indigo-600 text-white font-semibold rounded-xl hover:bg-indigo-700 transition-all duration-200 shadow-lg hover:shadow-xl mb-8"
           >
             {t('home:features.viewAll')}
@@ -716,7 +706,7 @@ const HomePage: React.FC = () => {
             </p>
             <div className="mt-8">
               <a
-                href={getAboutUrl(currentLanguage)}
+                href={getAboutUrl(marketingLang)}
                 className="inline-flex items-center gap-2 px-6 py-3 bg-blue-600 text-white font-semibold rounded-xl hover:bg-blue-700 transition-all duration-200 shadow-lg hover:shadow-xl"
               >
                 {t('home:about.learnMore', { defaultValue: 'En savoir plus' })}

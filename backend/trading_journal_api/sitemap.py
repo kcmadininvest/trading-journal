@@ -24,6 +24,42 @@ class StaticViewSitemap(Sitemap):
                 ]
             },
             {
+                'url': '/fr',
+                'priority': 1.0,
+                'changefreq': 'daily',
+                'images': [
+                    {'loc': '/android-chrome-512x512.png', 'title': 'K&C Trading Journal Logo'},
+                    {'loc': '/og-image.png', 'title': 'K&C Trading Journal'},
+                ]
+            },
+            {
+                'url': '/es',
+                'priority': 1.0,
+                'changefreq': 'daily',
+                'images': [
+                    {'loc': '/android-chrome-512x512.png', 'title': 'K&C Trading Journal Logo'},
+                    {'loc': '/og-image.png', 'title': 'K&C Trading Journal'},
+                ]
+            },
+            {
+                'url': '/de',
+                'priority': 1.0,
+                'changefreq': 'daily',
+                'images': [
+                    {'loc': '/android-chrome-512x512.png', 'title': 'K&C Trading Journal Logo'},
+                    {'loc': '/og-image.png', 'title': 'K&C Trading Journal'},
+                ]
+            },
+            {
+                'url': '/pt',
+                'priority': 1.0,
+                'changefreq': 'daily',
+                'images': [
+                    {'loc': '/android-chrome-512x512.png', 'title': 'K&C Trading Journal Logo'},
+                    {'loc': '/og-image.png', 'title': 'K&C Trading Journal'},
+                ]
+            },
+            {
                 'url': '/a-propos', 
                 'priority': 0.8,
                 'changefreq': 'monthly',

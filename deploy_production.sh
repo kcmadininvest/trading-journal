@@ -557,6 +557,22 @@ if [ ! -f "build/prerendered/sobre/index.html" ] || [ ! -f "build/prerendered/re
     exit 1
 fi
 
+for seo_home in fr es de pt; do
+    if [ ! -f "build/prerendered/${seo_home}/index.html" ]; then
+        error "Pré-render SEO incomplet (build/prerendered/${seo_home}/index.html manquant)"
+        exit 1
+    fi
+    if grep -q 'noindex' "build/prerendered/${seo_home}/index.html"; then
+        error "Pré-render SEO : ${seo_home} ne doit pas être noindex"
+        exit 1
+    fi
+done
+
+if grep -q 'noindex' build/index.html; then
+    error "Pré-render SEO : l'accueil / ne doit pas être noindex"
+    exit 1
+fi
+
 info "✅ Frontend compilé avec succès (build + prerender SEO)"
 
 # 7. 🔄 Synchronisation des templates Django et fichiers statiques
