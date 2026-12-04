@@ -1,3 +1,4 @@
+import { invalidateTradeDerived } from '../lib/dataDomains';
 import { getApiBaseUrl } from '../utils/apiConfig';
 import { fetchWithAuth } from './apiClient';
 
@@ -101,7 +102,9 @@ class DayStrategyComplianceService {
       throw new Error(error.detail || `Erreur lors de la création de la compliance: ${response.statusText}`);
     }
 
-    return response.json();
+    const created = await response.json();
+    invalidateTradeDerived();
+    return created;
   }
 
   /**
@@ -118,7 +121,9 @@ class DayStrategyComplianceService {
       throw new Error(error.detail || `Erreur lors de la mise à jour de la compliance: ${response.statusText}`);
     }
 
-    return response.json();
+    const updated = await response.json();
+    invalidateTradeDerived();
+    return updated;
   }
 
   /**
@@ -132,6 +137,7 @@ class DayStrategyComplianceService {
     if (!response.ok) {
       throw new Error(`Erreur lors de la suppression de la compliance: ${response.statusText}`);
     }
+    invalidateTradeDerived();
   }
 }
 

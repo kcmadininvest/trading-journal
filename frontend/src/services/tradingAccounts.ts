@@ -1,3 +1,4 @@
+import { invalidateTradeDerived, invalidateTradingAccountList } from '../lib/dataDomains';
 import { getApiBaseUrl } from '../utils/apiConfig';
 import { fetchWithAuth } from './apiClient';
 
@@ -72,6 +73,7 @@ class TradingAccountsService {
       body: JSON.stringify({ is_default: true }),
     });
     if (!res.ok) throw new Error('Impossible de définir le compte par défaut');
+    invalidateTradingAccountList();
   }
 
   async create(payload: Partial<TradingAccount>): Promise<TradingAccount> {
@@ -80,7 +82,9 @@ class TradingAccountsService {
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error('Erreur lors de la création du compte');
-    return res.json();
+    const created = await res.json();
+    invalidateTradingAccountList();
+    return created;
   }
 
   async update(id: number, payload: Partial<TradingAccount>): Promise<TradingAccount> {
@@ -89,7 +93,9 @@ class TradingAccountsService {
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error('Erreur lors de la mise à jour du compte');
-    return res.json();
+    const updated = await res.json();
+    invalidateTradingAccountList();
+    return updated;
   }
 
   async remove(id: number): Promise<void> {
@@ -97,6 +103,7 @@ class TradingAccountsService {
       method: 'DELETE',
     });
     if (!res.ok) throw new Error('Erreur lors de la suppression du compte');
+    invalidateTradingAccountList();
   }
 
   async getDailyMetrics(id: number, params?: { start_date?: string; end_date?: string }): Promise<AccountDailyMetric[]> {
@@ -114,7 +121,9 @@ class TradingAccountsService {
       method: 'POST',
     });
     if (!res.ok) throw new Error('Erreur lors de l\'archivage du compte');
-    return res.json();
+    const archived = await res.json();
+    invalidateTradingAccountList();
+    return archived;
   }
 
   async unarchive(id: number): Promise<TradingAccount> {
@@ -122,7 +131,9 @@ class TradingAccountsService {
       method: 'POST',
     });
     if (!res.ok) throw new Error('Erreur lors de la désarchivage du compte');
-    return res.json();
+    const restored = await res.json();
+    invalidateTradingAccountList();
+    return restored;
   }
 
   async sync(id: number, options?: { full_resync?: boolean }): Promise<TradeSyncResponse> {
@@ -143,6 +154,7 @@ class TradingAccountsService {
       }
       throw err;
     }
+    invalidateTradeDerived();
     return body as TradeSyncResponse;
   }
 

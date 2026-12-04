@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useTradesUpdateInvalidation } from '../hooks/useStatistics';
 import { useTradingAccounts } from '../hooks/useStatistics';
 import { formatCurrency as formatCurrencyUtil, formatNumber as formatNumberUtil } from '../utils/numberFormat';
 import { AccountSelector } from '../components/accounts/AccountSelector';
@@ -141,8 +140,6 @@ function StatisticsPage() {
     const currency = currencies.find((c) => c.code === selectedAccount.currency);
     return currency?.symbol || '';
   }, [selectedAccount, currencies]);
-
-  useTradesUpdateInvalidation();
 
   const { isInitialLoading, isRefreshing } = combineQueryLoadingStates([
     { isLoading: preferencesLoading || accountLoading || accountsLoading, isFetching: false, data: !preferencesLoading && !accountLoading && !accountsLoading },

@@ -22,6 +22,17 @@ User = get_user_model()
 RollupBucket = Tuple[int, date, int]
 
 
+def rollup_pending_cache_key(user_id: int) -> str:
+    return f'rollup_pending:{user_id}'
+
+
+def is_rollup_rebuild_pending(user_id: int) -> bool:
+    """True tant que des buckets attendent le recalcul debounced."""
+    from django.core.cache import cache
+
+    return bool(cache.get(rollup_pending_cache_key(user_id)))
+
+
 def resolve_strategy_root_id(user, position_strategy_id: Optional[int]) -> int:
     if not position_strategy_id:
         return STRATEGY_ROOT_UNASSIGNED

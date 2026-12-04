@@ -1,3 +1,4 @@
+import { invalidateTradeDerived } from '../lib/dataDomains';
 import { getApiBaseUrl } from '../utils/apiConfig';
 import type { PnlDisplayMode } from '../utils/pnlDisplay';
 import type { TradeDayBasis } from '../utils/tradeDayFilters';
@@ -311,7 +312,9 @@ class TradeStrategiesService {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Erreur lors de la mise à jour de la stratégie');
       }
-      return res.json();
+      const updated = await res.json();
+      invalidateTradeDerived();
+      return updated;
     } else {
       // Création
       const res = await fetchWithAuth(
@@ -326,7 +329,9 @@ class TradeStrategiesService {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Erreur lors de la création de la stratégie');
       }
-      return res.json();
+      const created = await res.json();
+      invalidateTradeDerived();
+      return created;
     }
   }
 
@@ -346,7 +351,9 @@ class TradeStrategiesService {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Erreur lors de la sauvegarde des stratégies');
     }
-    return res.json();
+    const saved = await res.json();
+    invalidateTradeDerived();
+    return saved;
   }
 
   /**

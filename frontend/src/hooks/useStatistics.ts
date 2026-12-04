@@ -1,12 +1,11 @@
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { tradesService } from '../services/trades';
 import { tradingAccountsService, TradingAccount } from '../services/tradingAccounts';
 import { tradeStrategiesService } from '../services/tradeStrategies';
 import { currenciesService, Currency } from '../services/currencies';
 import type { PnlDisplayMode } from '../utils/pnlDisplay';
 import { queryKeys } from '../lib/queryKeys';
-import { queryClient } from '../lib/queryClient';
 
 export interface StatisticsData {
   total_trades: number;
@@ -337,28 +336,6 @@ export function useTradingAccounts() {
     isLoading: query.isLoading,
     error: query.error instanceof Error ? query.error : null,
   };
-}
-
-export function useTradesUpdateInvalidation() {
-  useEffect(() => {
-    const invalidateAll = () => {
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['statistics'] });
-      queryClient.invalidateQueries({ queryKey: ['analytics'] });
-      queryClient.invalidateQueries({ queryKey: ['statsBundle'] });
-      queryClient.invalidateQueries({ queryKey: ['strategiesPage'] });
-    };
-
-    window.addEventListener('trade:created', invalidateAll);
-    window.addEventListener('trade:updated', invalidateAll);
-    window.addEventListener('trade:deleted', invalidateAll);
-
-    return () => {
-      window.removeEventListener('trade:created', invalidateAll);
-      window.removeEventListener('trade:updated', invalidateAll);
-      window.removeEventListener('trade:deleted', invalidateAll);
-    };
-  }, []);
 }
 
 export function useSelectedAccountCurrency(account: TradingAccount | null): string {

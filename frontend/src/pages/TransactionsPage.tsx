@@ -21,8 +21,6 @@ const TransactionsPage: React.FC = () => {
   const handleSuccess = () => {
     setRefreshKey(prev => prev + 1);
     toast.success('Transaction enregistrée avec succès');
-    // Déclencher un événement pour rafraîchir le solde dans le Dashboard
-    window.dispatchEvent(new CustomEvent('account-transaction:updated'));
   };
 
   const handleEdit = (transaction: AccountTransaction) => {
@@ -37,8 +35,6 @@ const TransactionsPage: React.FC = () => {
   const handleDelete = () => {
     setRefreshKey(prev => prev + 1);
     toast.success('Transaction supprimée avec succès');
-    // Déclencher un événement pour rafraîchir le solde dans le Dashboard
-    window.dispatchEvent(new CustomEvent('account-transaction:updated'));
   };
 
   const handleCloseModal = () => {

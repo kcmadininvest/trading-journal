@@ -704,11 +704,7 @@ export const StrategyComplianceModal: React.FC<StrategyComplianceModalProps> = (
     try {
       await dayStrategyComplianceService.delete(dayCompliance.id);
 
-      // Notifier immédiatement les autres pages (avant loadData pour éviter le délai)
       triggerRefresh();
-      window.dispatchEvent(new CustomEvent('strategy-compliance-updated', {
-        detail: { date, tradingAccount }
-      }));
       
       // Nettoyer le localStorage
       if (draftKey) {
@@ -899,11 +895,7 @@ export const StrategyComplianceModal: React.FC<StrategyComplianceModalProps> = (
         }
       }
       
-      // Notifier immédiatement les autres pages (avant loadData pour éviter le délai)
       triggerRefresh();
-      window.dispatchEvent(new CustomEvent('strategy-compliance-updated', {
-        detail: { date, tradingAccount }
-      }));
 
       setHasUnsavedChanges(false);
       isInitialLoad.current = true;

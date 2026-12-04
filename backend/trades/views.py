@@ -4497,8 +4497,11 @@ def dashboard_summary(request):
     if cached is not None:
         return Response(cached)
 
+    from .services.rollup_service import is_rollup_rebuild_pending
+
     response_data = compute_dashboard_summary_payload(request)
-    set_cached_stats_response(request.user.id, 'dashboard_summary', cache_params, response_data)
+    if not is_rollup_rebuild_pending(request.user.id):
+        set_cached_stats_response(request.user.id, 'dashboard_summary', cache_params, response_data)
     return Response(response_data)
 
 
@@ -4520,8 +4523,11 @@ def stats_bundle(request):
     if cached is not None:
         return Response(cached)
 
+    from .services.rollup_service import is_rollup_rebuild_pending
+
     response_data = compute_stats_bundle_payload(request)
-    set_cached_stats_response(request.user.id, 'stats-bundle', cache_params, response_data)
+    if not is_rollup_rebuild_pending(request.user.id):
+        set_cached_stats_response(request.user.id, 'stats-bundle', cache_params, response_data)
     return Response(response_data)
 
 

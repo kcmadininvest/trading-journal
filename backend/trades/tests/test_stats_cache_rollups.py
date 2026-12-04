@@ -147,3 +147,118 @@ class RollupServiceTests(TestCase):
             strategy_respected=True,
         )
         mock_invalidate.assert_called_with(self.user.id)
+
+
+class RollupPendingBypassTests(TestCase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        from accounts.models import UserPreferences
+
+        self.user = User.objects.create_user(
+            email='rollup-pending@example.com',
+            username='rollup_pending',
+            password='testpass123',
+        )
+        UserPreferences.objects.get_or_create(user=self.user)
+        self.account = TradingAccount.objects.create(
+            user=self.user,
+            name='Pending',
+            initial_capital=Decimal('10000'),
+            status='active',
+            is_default=True,
+        )
+        entered = datetime(2026, 6, 15, 10, 0)
+        ImportedTrade.objects.create(
+            user=self.user,
+            trading_account=self.account,
+            external_trade_id='pending-1',
+            contract_name='ES',
+            trade_type='Long',
+            entered_at=entered,
+            exited_at=entered,
+            entry_price=Decimal('100'),
+            exit_price=Decimal('101'),
+            size=Decimal('1'),
+            trade_day=entered.date(),
+            pnl=Decimal('100'),
+            net_pnl=Decimal('100'),
+        )
+        TradeDailyRollup.objects.update_or_create(
+            user=self.user,
+            trading_account=self.account,
+            trade_day=entered.date(),
+            strategy_root_id=STRATEGY_ROOT_UNASSIGNED,
+            defaults={
+                'pnl_net': Decimal('1'),
+                'pnl_gross': Decimal('1'),
+                'trade_count': 1,
+            },
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.cache_params = {
+            'trading_account': str(self.account.pk),
+            'start_date': '',
+            'end_date': '',
+            'position_strategy': '',
+            'pnl_display': 'net',
+        }
+
+    def test_pending_key_bypasses_stale_rollup_and_skips_cache(self):
+        from django.core.cache import cache
+
+        from trades.services.rollup_service import rollup_pending_cache_key
+
+        pending_key = rollup_pending_cache_key(self.user.id)
+        cache.set(
+            pending_key,
+            [[self.account.id, '2026-06-15', STRATEGY_ROOT_UNASSIGNED]],
+            timeout=120,
+        )
+
+        live = self.client.get(
+            '/api/trades/dashboard-summary/',
+            {'trading_account': self.account.pk},
+        )
+        self.assertEqual(live.status_code, 200)
+        self.assertEqual(live.json()['daily_aggregates'][0]['pnl'], 100.0)
+        self.assertIsNone(
+            get_cached_stats_response(self.user.id, 'dashboard_summary', self.cache_params)
+        )
+
+        cache.delete(pending_key)
+        rolled = self.client.get(
+            '/api/trades/dashboard-summary/',
+            {'trading_account': self.account.pk},
+        )
+        self.assertEqual(rolled.status_code, 200)
+        self.assertEqual(rolled.json()['daily_aggregates'][0]['pnl'], 1.0)
+        cached = get_cached_stats_response(self.user.id, 'dashboard_summary', self.cache_params)
+        self.assertIsNotNone(cached)
+        self.assertEqual(cached['daily_aggregates'][0]['pnl'], 1.0)
+
+    def test_rebuild_removes_pending_key_only_after_recalculate(self):
+        from django.core.cache import cache
+
+        from trades.services.rollup_service import rollup_pending_cache_key
+        from trades.tasks import rebuild_pending_rollups
+
+        pending_key = rollup_pending_cache_key(self.user.id)
+        cache.set(
+            pending_key,
+            [[self.account.id, date(2026, 6, 15), STRATEGY_ROOT_UNASSIGNED]],
+            timeout=120,
+        )
+        seen = {}
+
+        def spy(*_args, **_kwargs):
+            seen['during'] = cache.get(pending_key)
+
+        with patch('trades.services.rollup_service.recalculate_rollup_bucket', side_effect=spy), patch(
+            'trades.tasks.schedule_debounced_stats_invalidation'
+        ):
+            rebuild_pending_rollups.run(self.user.id)
+
+        self.assertTrue(seen['during'])
+        self.assertIsNone(cache.get(pending_key))

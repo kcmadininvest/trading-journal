@@ -1,3 +1,4 @@
+import { invalidateTradeDerived } from '../lib/dataDomains';
 import { getApiBaseUrl } from '../utils/apiConfig';
 import { fetchWithAuth } from './apiClient';
 
@@ -218,10 +219,12 @@ class AccountTransactionsService {
     transaction_date: string;
     description?: string;
   }): Promise<AccountTransaction> {
-    return this.request<AccountTransaction>('account-transactions/', {
+    const created = await this.request<AccountTransaction>('account-transactions/', {
       method: 'POST',
       body: JSON.stringify(data),
     });
+    invalidateTradeDerived();
+    return created;
   }
 
   /**
@@ -234,10 +237,12 @@ class AccountTransactionsService {
     transaction_date: string;
     description?: string;
   }>): Promise<AccountTransaction> {
-    return this.request<AccountTransaction>(`account-transactions/${id}/`, {
+    const updated = await this.request<AccountTransaction>(`account-transactions/${id}/`, {
       method: 'PATCH',
       body: JSON.stringify(data),
     });
+    invalidateTradeDerived();
+    return updated;
   }
 
   /**
@@ -247,6 +252,7 @@ class AccountTransactionsService {
     await this.request(`account-transactions/${id}/`, {
       method: 'DELETE',
     });
+    invalidateTradeDerived();
   }
 
   /**

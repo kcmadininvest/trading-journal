@@ -23,6 +23,7 @@ from ..pnl_basis import get_trade_pnl_field_for_request
 from .rollup_service import (
     get_active_account_ids,
     get_daily_aggregates_from_rollups,
+    is_rollup_rebuild_pending,
     resolve_strategy_root_from_filter,
     rollups_cover_period,
 )
@@ -109,12 +110,17 @@ def compute_dashboard_summary_payload(request, *, include_lists: bool = True) ->
     strategy_root = resolve_strategy_root_from_filter(request.user, parsed_strategy_id)
 
     convert_to = (request.GET.get('convert_to') or '').strip()
-    use_rollups = not convert_to and rollups_cover_period(
-        request.user,
-        account_ids,
-        start_date_obj,
-        end_date_obj,
-        strategy_root,
+    # Un rollup déjà en base resterait périmé pendant le debounce Celery.
+    use_rollups = (
+        not convert_to
+        and not is_rollup_rebuild_pending(request.user.id)
+        and rollups_cover_period(
+            request.user,
+            account_ids,
+            start_date_obj,
+            end_date_obj,
+            strategy_root,
+        )
     )
 
     if use_rollups:

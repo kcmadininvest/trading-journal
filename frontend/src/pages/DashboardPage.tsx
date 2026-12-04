@@ -5,7 +5,6 @@ import { ImportTradesModal } from '../components/trades/ImportTradesModal';
 import { User } from '../services/auth';
 import { calendarService as marketCalendarService, MarketHoliday, MarketTodaySnapshot } from '../services/calendar';
 import { useDashboardData, useDashboardActivitySummary } from '../hooks/useDashboardData';
-import { useDashboardComplianceRefresh } from '../hooks/useDashboardComplianceRefresh';
 import { useDashboardPrefetch } from '../hooks/useDashboardPrefetch';
 import { useGlobalAllAccountsActivity } from '../hooks/useGlobalAllAccountsActivity';
 import { tradingAccountsService, AccountDailyMetric } from '../services/tradingAccounts';
@@ -321,12 +320,6 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     primaryDashboardReady: !!dashboardData,
   });
 
-  useDashboardComplianceRefresh({
-    accountId,
-    pnlDisplay: pnlDisplayMode,
-    enabled: !!dashboardData,
-  });
-
   // Extract data from consolidated response
   const trades = useMemo(() => dashboardData?.trades || [], [dashboardData]);
   const dailyAggregates = useMemo(() => dashboardData?.daily_aggregates || [], [dashboardData]);
@@ -563,13 +556,8 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
 
     loadBalanceSeries();
 
-    const handleTransactionUpdate = () => {
-      loadBalanceSeries();
-    };
-    window.addEventListener('account-transaction:updated', handleTransactionUpdate);
     return () => {
       cancelled = true;
-      window.removeEventListener('account-transaction:updated', handleTransactionUpdate);
     };
   }, [accountId, selectedPeriod?.start, selectedPeriod?.end, preferences.timezone, dashboardData]);
 

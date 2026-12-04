@@ -53,7 +53,9 @@ def schedule_debounced_rollup_rebuild(user_id: int, buckets) -> None:
     if not buckets:
         return
 
-    pending_key = f'rollup_pending:{user_id}'
+    from trades.services.rollup_service import rollup_pending_cache_key
+
+    pending_key = rollup_pending_cache_key(user_id)
     existing = cache.get(pending_key) or []
     merged = {tuple(b) for b in existing}
     merged.update(tuple(b) for b in buckets)
@@ -68,13 +70,12 @@ def schedule_debounced_rollup_rebuild(user_id: int, buckets) -> None:
 def rebuild_pending_rollups(self, user_id: int) -> None:
     from django.core.cache import cache
 
-    from trades.services.rollup_service import recalculate_rollup_bucket
+    from trades.services.rollup_service import recalculate_rollup_bucket, rollup_pending_cache_key
 
-    pending_key = f'rollup_pending:{user_id}'
-    pending = cache.get(pending_key) or []
-    cache.delete(pending_key)
+    pending_key = rollup_pending_cache_key(user_id)
+    snapshot = list(cache.get(pending_key) or [])
 
-    for account_id, trade_day, strategy_root_id in pending:
+    for account_id, trade_day, strategy_root_id in snapshot:
         try:
             recalculate_rollup_bucket(user_id, account_id, trade_day, strategy_root_id)
         except Exception as exc:
@@ -86,6 +87,16 @@ def rebuild_pending_rollups(self, user_id: int) -> None:
                 strategy_root_id,
                 exc,
             )
+
+    current = list(cache.get(pending_key) or [])
+    processed = {tuple(bucket) for bucket in snapshot}
+    remaining = [bucket for bucket in current if tuple(bucket) not in processed]
+    if remaining:
+        cache.set(pending_key, remaining, timeout=120)
+        cache.delete(f'rollup_rebuild_scheduled:{user_id}')
+        schedule_debounced_rollup_rebuild(user_id, remaining)
+    else:
+        cache.delete(pending_key)
 
     schedule_debounced_stats_invalidation(user_id)
 
@@ -111,6 +122,7 @@ def warm_stats_cache_for_user(self, user_id: int) -> None:
 
     from trades.stats_response_cache import set_cached_stats_response
     from trades.services.dashboard_summary_service import compute_dashboard_summary_payload
+    from trades.services.rollup_service import is_rollup_rebuild_pending
     from trades.services.stats_bundle_service import compute_stats_bundle_payload
 
     today = timezone.localdate()
@@ -155,8 +167,9 @@ def warm_stats_cache_for_user(self, user_id: int) -> None:
         request.user = user
         try:
             payload = compute_dashboard_summary_payload(request)
-            set_cached_stats_response(user_id, 'dashboard_summary', params, payload)
-            warmed += 1
+            if not is_rollup_rebuild_pending(user_id):
+                set_cached_stats_response(user_id, 'dashboard_summary', params, payload)
+                warmed += 1
         except Exception as exc:
             logger.warning('Warm cache preset failed user=%s: %s', user_id, exc)
 
@@ -169,8 +182,9 @@ def warm_stats_cache_for_user(self, user_id: int) -> None:
         bundle_request.user = user
         try:
             bundle_payload = compute_stats_bundle_payload(bundle_request)
-            set_cached_stats_response(user_id, 'stats-bundle', bundle_params, bundle_payload)
-            warmed += 1
+            if not is_rollup_rebuild_pending(user_id):
+                set_cached_stats_response(user_id, 'stats-bundle', bundle_params, bundle_payload)
+                warmed += 1
         except Exception as exc:
             logger.warning('Warm stats-bundle preset failed user=%s: %s', user_id, exc)
 

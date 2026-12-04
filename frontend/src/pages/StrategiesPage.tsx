@@ -21,7 +21,7 @@ import { useStrategyDisciplineInsights } from '../hooks/useStrategyDisciplineIns
 import { TabsFilter } from '../components/common/TabsFilter';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { combineQueryLoadingStates } from '../hooks/useQueryLoadingState';
-import { useStrategiesPageData, useTradesUpdateInvalidation } from '../hooks/useStatistics';
+import { useStrategiesPageData } from '../hooks/useStatistics';
 import { queryKeys } from '../lib/queryKeys';
 import { tradeStrategiesService } from '../services/tradeStrategies';
 import { PositionStrategyFilterField } from '../components/common/PositionStrategyPillBar';
@@ -211,7 +211,6 @@ const StrategiesPage: React.FC = () => {
   });
 
   const queryClient = useQueryClient();
-  useTradesUpdateInvalidation();
 
   const [activeStrategiesTab, setActiveStrategiesTab] = useState(() => {
     try {

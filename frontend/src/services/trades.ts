@@ -1,3 +1,4 @@
+import { invalidateTradeDerived } from '../lib/dataDomains';
 import { getApiBaseUrl } from '../utils/apiConfig';
 import { fetchWithAuth } from './apiClient';
 
@@ -150,7 +151,9 @@ class TradesService {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || 'Erreur lors de la création du trade');
     }
-    return res.json();
+    const created = await res.json();
+    invalidateTradeDerived();
+    return created;
   }
 
   async update(id: number, payload: Partial<TradeDetail>): Promise<TradeDetail> {
@@ -163,7 +166,9 @@ class TradesService {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || 'Erreur lors de la mise à jour du trade');
     }
-    return res.json();
+    const updated = await res.json();
+    invalidateTradeDerived();
+    return updated;
   }
 
   async remove(id: number): Promise<void> {
@@ -171,6 +176,7 @@ class TradesService {
       method: 'DELETE',
     });
     if (!res.ok) throw new Error('Erreur lors de la suppression du trade');
+    invalidateTradeDerived();
   }
 
   async statistics(filters: TradesFilters = {}): Promise<{
@@ -260,6 +266,9 @@ class TradesService {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data?.error || 'Erreur lors de l\'upload du fichier');
+    }
+    if (!dryRun && data?.success !== false) {
+      invalidateTradeDerived();
     }
     return data;
   }
@@ -547,7 +556,9 @@ class TradesService {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Erreur lors de l\'assignation de la stratégie');
     }
-    return res.json();
+    const assigned = await res.json();
+    invalidateTradeDerived();
+    return assigned;
   }
 
   async getAllIds(filters: TradesFilters): Promise<number[]> {

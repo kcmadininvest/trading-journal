@@ -225,18 +225,6 @@ export function useAccountIndicators({
     loadBalance();
   }, [loadBalance]);
 
-  useEffect(() => {
-    const handleTransactionUpdate = () => {
-      loadBalance();
-    };
-
-    window.addEventListener('account-transaction:updated', handleTransactionUpdate);
-
-    return () => {
-      window.removeEventListener('account-transaction:updated', handleTransactionUpdate);
-    };
-  }, [loadBalance]);
-
   const accountBalance = useMemo(() => {
     if (!selectedAccount) {
       return { initial: 0, current: 0, peak: 0 };
