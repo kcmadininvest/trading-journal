@@ -20,7 +20,11 @@ def _trades_queryset_and_pnl_field(request):
 
 def compute_dashboard_slice(request) -> Dict[str, Any]:
     """Sous-ensemble dashboard sans listes lourdes (allège le bundle)."""
-    full = compute_dashboard_summary_payload(request, include_lists=False)
+    full = compute_dashboard_summary_payload(
+        request,
+        include_lists=False,
+        include_trade_metrics=False,
+    )
     return {
         'daily_aggregates': full.get('daily_aggregates', []),
         'active_days': full.get('active_days', 0),

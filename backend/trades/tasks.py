@@ -162,6 +162,7 @@ def warm_stats_cache_for_user(self, user_id: int) -> None:
             'end_date': end.isoformat() if end else '',
             'position_strategy': '',
             'pnl_display': 'net',
+            'include_trade_metrics': '',
         }
         request = factory.get('/api/trades/dashboard-summary/', params)
         request.user = user

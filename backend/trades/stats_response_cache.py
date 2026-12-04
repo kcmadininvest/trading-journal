@@ -8,7 +8,7 @@ from typing import Any, Dict, Mapping, Optional
 from django.core.cache import cache
 
 CACHE_TTL_SECONDS = 300
-CACHE_VERSION = 'v2'
+CACHE_VERSION = 'v3'
 
 
 def _canonical_params(params: Mapping[str, Any]) -> str:
@@ -58,6 +58,7 @@ def extract_dashboard_cache_params(request) -> Dict[str, Any]:
         'end_date': request.GET.get('end_date') or '',
         'position_strategy': request.GET.get('position_strategy') or '',
         'pnl_display': request.GET.get('pnl_display') or 'net',
+        'include_trade_metrics': request.GET.get('include_trade_metrics') or '',
     }
 
 

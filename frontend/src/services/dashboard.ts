@@ -53,6 +53,37 @@ export interface PeriodPerformance {
   year: PeriodPerformanceEntry;
 }
 
+export interface DurationDistributionMetric {
+  label: string;
+  winning: number;
+  losing: number;
+  total: number;
+}
+
+export interface WeekdayMetric {
+  /** Index JS : 0 dimanche … 6 samedi. */
+  weekday: number;
+  total_pnl: number;
+  trade_count: number;
+  win_rate: number;
+  average_pnl: number;
+}
+
+export interface DashboardTradeMetrics {
+  win_rate: number;
+  avg_winning_trade: number;
+  avg_losing_trade: number;
+  win_rate_ring_secondary: number | null;
+  win_rate_ring_secondary_mode: 'recent';
+  decided_count: number;
+  total_pnl: number;
+  profit_factor: number;
+  current_winning_streak_days: number;
+  max_winning_streak_days: number;
+  duration_distribution: DurationDistributionMetric[];
+  weekday: WeekdayMetric[];
+}
+
 export interface DashboardBalanceContext {
   initial_capital: string;
   opening_balance: string;
@@ -74,6 +105,8 @@ export interface DashboardSummary {
   /** 20 derniers trades (hors filtre de période), aligné sur period_performance. */
   recent_trades?: any[];
   balance_context?: DashboardBalanceContext;
+  /** Agrégats sur tous les trades filtrés. Absent si include_trade_metrics=0. */
+  trade_metrics?: DashboardTradeMetrics;
 }
 
 export interface DashboardActivitySummary {
@@ -87,6 +120,7 @@ export interface DashboardFilters {
   end_date?: string;
   position_strategy?: number;
   pnl_display?: PnlDisplayMode;
+  include_trade_metrics?: boolean;
 }
 
 class DashboardService {
@@ -114,6 +148,9 @@ class DashboardService {
     }
     if (filters.pnl_display) {
       params.append('pnl_display', filters.pnl_display);
+    }
+    if (filters.include_trade_metrics === false) {
+      params.append('include_trade_metrics', '0');
     }
 
     const url = `${this.baseUrl}/api/trades/dashboard-summary/?${params.toString()}`;

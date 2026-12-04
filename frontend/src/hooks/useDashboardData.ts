@@ -10,6 +10,7 @@ interface DashboardDataParams {
   loading?: boolean;
   positionStrategy?: number | null;
   pnlDisplay?: PnlDisplayMode;
+  includeTradeMetrics?: boolean;
 }
 
 export function useDashboardData({
@@ -19,6 +20,7 @@ export function useDashboardData({
   loading,
   positionStrategy,
   pnlDisplay = 'net',
+  includeTradeMetrics = true,
 }: DashboardDataParams) {
   const enabled = !loading && accountId !== undefined;
 
@@ -29,6 +31,7 @@ export function useDashboardData({
       endDate,
       positionStrategy,
       pnlDisplay,
+      includeTradeMetrics,
     }),
     queryFn: () =>
       dashboardService.getSummary({
@@ -37,6 +40,7 @@ export function useDashboardData({
         ...(endDate ? { end_date: endDate } : {}),
         ...(positionStrategy ? { position_strategy: positionStrategy } : {}),
         pnl_display: pnlDisplay,
+        ...(includeTradeMetrics ? {} : { include_trade_metrics: false }),
       }),
     enabled,
     placeholderData: keepPreviousData,

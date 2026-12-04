@@ -7,6 +7,7 @@ export interface DashboardQueryParams {
   endDate?: string;
   positionStrategy?: number | null;
   pnlDisplay?: PnlDisplayMode;
+  includeTradeMetrics?: boolean;
 }
 
 function dashboardFiltersFromParams(params: DashboardQueryParams): DashboardFilters {
@@ -18,6 +19,7 @@ function dashboardFiltersFromParams(params: DashboardQueryParams): DashboardFilt
   if (params.endDate) filters.end_date = params.endDate;
   if (params.positionStrategy) filters.position_strategy = params.positionStrategy;
   if (params.pnlDisplay) filters.pnl_display = params.pnlDisplay;
+  if (params.includeTradeMetrics === false) filters.include_trade_metrics = false;
   return filters;
 }
 

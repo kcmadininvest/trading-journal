@@ -1,16 +1,18 @@
 """Non-régression dashboard-summary : structure et champs stables sur fixtures."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.request import Request
 from rest_framework.test import APIClient, APIRequestFactory
 
 from accounts.models import User, UserPreferences
 from trades.models import ImportedTrade, TradingAccount
 from trades.services.dashboard_summary_service import compute_dashboard_summary_payload
+from trades.services.stats_bundle_service import compute_dashboard_slice
 
 
 class DashboardSummarySnapshotTests(TestCase):
@@ -106,3 +108,87 @@ class DashboardSummarySnapshotTests(TestCase):
         payload = self._payload_via_service()
         self.assertIn('balance_context', payload)
         self.assertIn('current_balance', payload['balance_context'])
+
+
+class DashboardTradeMetricsBeyondSliceTests(TestCase):
+    def setUp(self) -> None:
+        self.user = User.objects.create_user(
+            email='dash-cap@example.com',
+            username='dash_cap',
+            password='testpass123',
+        )
+        UserPreferences.objects.get_or_create(user=self.user)
+        self.account = TradingAccount.objects.create(
+            user=self.user,
+            name='Cap',
+            initial_capital=Decimal('10000'),
+            status='active',
+            is_default=True,
+        )
+        start = timezone.make_aware(datetime(2024, 1, 1, 10, 0))
+        trades = []
+        for index in range(501):
+            entered = start + timedelta(days=index)
+            is_oldest = index == 0
+            trades.append(ImportedTrade(
+                user=self.user,
+                trading_account=self.account,
+                external_trade_id=f'cap-{index}',
+                contract_name='ES',
+                trade_type='Long',
+                entered_at=entered,
+                exited_at=entered + timedelta(minutes=3 if is_oldest else 8),
+                entry_price=Decimal('100'),
+                exit_price=Decimal('101'),
+                size=Decimal('1'),
+                trade_day=entered.date(),
+                pnl=Decimal('999') if is_oldest else Decimal('1'),
+                net_pnl=Decimal('999') if is_oldest else Decimal('1'),
+                trade_duration=timedelta(minutes=3 if is_oldest else 8),
+            ))
+        ImportedTrade.objects.bulk_create(trades)
+        self.factory = APIRequestFactory()
+
+    def _request(self, **params) -> Request:
+        query = {'trading_account': str(self.account.pk), **params}
+        wsgi = self.factory.get('/api/trades/dashboard-summary/', query)
+        request = Request(wsgi)
+        request.user = self.user
+        return request
+
+    def test_metrics_include_trade_outside_the_500_list(self) -> None:
+        payload = compute_dashboard_summary_payload(self._request())
+        listed_ids = [trade['external_trade_id'] for trade in payload['trades']]
+
+        self.assertEqual(len(listed_ids), 500)
+        self.assertEqual(listed_ids[0], 'cap-500')
+        self.assertNotIn('cap-0', listed_ids)
+        self.assertEqual(len(payload['daily_aggregates']), 501)
+        self.assertAlmostEqual(payload['trade_metrics']['total_pnl'], 1499.0)
+        self.assertEqual(payload['trade_metrics']['decided_count'], 501)
+        short_bucket = next(
+            row for row in payload['trade_metrics']['duration_distribution']
+            if row['label'] == '< 5m'
+        )
+        self.assertEqual(short_bucket['winning'], 1)
+        self.assertEqual(short_bucket['total'], 1)
+
+    def test_lists_disabled_keeps_full_metrics(self) -> None:
+        payload = compute_dashboard_summary_payload(
+            self._request(),
+            include_lists=False,
+        )
+        self.assertEqual(payload['trades'], [])
+        self.assertEqual(len(payload['daily_aggregates']), 501)
+        self.assertAlmostEqual(payload['trade_metrics']['total_pnl'], 1499.0)
+
+    def test_slice_and_opt_out_omit_trade_metrics(self) -> None:
+        request = self._request()
+        sliced = compute_dashboard_slice(request)
+        self.assertNotIn('trade_metrics', sliced)
+        self.assertEqual(len(sliced['daily_aggregates']), 501)
+
+        opted_out = compute_dashboard_summary_payload(
+            self._request(include_trade_metrics='0'),
+        )
+        self.assertNotIn('trade_metrics', opted_out)

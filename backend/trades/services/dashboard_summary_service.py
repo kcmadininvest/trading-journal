@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from typing import Any
 
 import pytz
-from django.db.models import Count, Q, Sum
-from django.db.models.functions import Coalesce, TruncDate
+from django.db.models import Count, F, Q, Sum
+from django.db.models.functions import Coalesce, Extract, ExtractWeekDay, TruncDate
 
 from ..account_balance import build_dashboard_balance_context
 from ..compliance_streaks import (
@@ -19,6 +20,7 @@ from ..compliance_streaks import (
 from ..models import DayStrategyCompliance, ImportedTrade, TradingAccount
 from ..period_performance import compute_period_performance, resolve_initial_capital_for_dashboard
 from ..serializers import ImportedTradeListSerializer, TradeStrategySerializer
+from ..duration_buckets import DURATION_BUCKET_ORDER, format_duration_bucket_label
 from ..pnl_basis import get_trade_pnl_field_for_request
 from .rollup_service import (
     get_active_account_ids,
@@ -29,6 +31,22 @@ from .rollup_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Seuils en secondes, alignés sur categorize_duration (les durées ≥ 60 min rejoignent « > 30m »).
+_DURATION_SECOND_FILTERS: tuple[tuple[str, Q], ...] = (
+    ('5m', Q(duration_seconds__gt=0) & Q(duration_seconds__lt=300)),
+    ('5-10m', Q(duration_seconds__gte=300) & Q(duration_seconds__lt=600)),
+    ('10-20m', Q(duration_seconds__gte=600) & Q(duration_seconds__lt=1200)),
+    ('20-30m', Q(duration_seconds__gte=1200) & Q(duration_seconds__lt=1800)),
+    (
+        '30-45m',
+        (Q(duration_seconds__gte=1800) & Q(duration_seconds__lt=2700))
+        | Q(duration_seconds__gte=3600),
+    ),
+    ('45-60m', Q(duration_seconds__gte=2700) & Q(duration_seconds__lt=3600)),
+)
+# ExtractWeekDay Django : 1 = dimanche … 7 = samedi. Lundi–vendredi = 2…6.
+_WEEKDAY_MONDAY_TO_FRIDAY = (2, 3, 4, 5, 6)
 
 
 def _parse_user_tz(user):
@@ -43,7 +61,164 @@ def _parse_user_tz(user):
         return pytz.timezone('Europe/Paris')
 
 
-def compute_dashboard_summary_payload(request, *, include_lists: bool = True) -> dict:
+def _request_disables_trade_metrics(request) -> bool:
+    source = getattr(request, 'query_params', None)
+    if source is None:
+        source = getattr(request, 'GET', None)
+    if source is None:
+        return False
+    raw = (source.get('include_trade_metrics') or '').strip().lower()
+    return raw in ('0', 'false', 'no')
+
+
+def _display_pnl_expression(pnl_field: str):
+    """P/L affiché : en brut, pnl nul retombe sur net_pnl, comme le client."""
+    if pnl_field == 'pnl':
+        return Coalesce('pnl', 'net_pnl')
+    return F('net_pnl')
+
+
+def _winning_day_streaks(daily_data: list[dict]) -> tuple[int, int]:
+    days = sorted(daily_data, key=lambda row: row.get('date') or '')
+    current = 0
+    for row in reversed(days):
+        if float(row.get('pnl') or 0) > 0:
+            current += 1
+        else:
+            break
+    best = 0
+    running = 0
+    for row in days:
+        if float(row.get('pnl') or 0) > 0:
+            running += 1
+            if running > best:
+                best = running
+        else:
+            running = 0
+    return current, best
+
+
+def _duration_distribution(trades_queryset, pnl_field: str) -> list[dict]:
+    annotated = trades_queryset.annotate(
+        display_pnl=_display_pnl_expression(pnl_field),
+        duration_seconds=Extract('trade_duration', 'epoch'),
+    )
+    aggregates: dict[str, Any] = {}
+    for key, duration_q in _DURATION_SECOND_FILTERS:
+        alias = key.replace('-', '_')
+        aggregates[f'{alias}_win'] = Count('id', filter=duration_q & Q(display_pnl__gt=0))
+        aggregates[f'{alias}_loss'] = Count('id', filter=duration_q & Q(display_pnl__lt=0))
+    stats = annotated.aggregate(**aggregates)
+    rows: list[dict] = []
+    for key in DURATION_BUCKET_ORDER:
+        alias = key.replace('-', '_')
+        winning = int(stats.get(f'{alias}_win') or 0)
+        losing = int(stats.get(f'{alias}_loss') or 0)
+        total = winning + losing
+        if total == 0:
+            continue
+        rows.append({
+            'label': format_duration_bucket_label(key),
+            'winning': winning,
+            'losing': losing,
+            'total': total,
+        })
+    return rows
+
+
+def _weekday_metrics(trades_queryset, pnl_field: str, user_tz) -> list[dict]:
+    rows = (
+        trades_queryset.annotate(
+            display_pnl=_display_pnl_expression(pnl_field),
+            weekday=ExtractWeekDay('entered_at', tzinfo=user_tz),
+        )
+        .filter(display_pnl__isnull=False, weekday__in=_WEEKDAY_MONDAY_TO_FRIDAY)
+        .values('weekday')
+        .annotate(
+            total_pnl=Sum('display_pnl'),
+            trade_count=Count('id'),
+            winning_count=Count('id', filter=Q(display_pnl__gt=0)),
+        )
+    )
+    metrics = []
+    for row in rows:
+        django_weekday = int(row['weekday'])
+        trade_count = int(row['trade_count'] or 0)
+        total_pnl = float(row['total_pnl'] or 0)
+        winning_count = int(row['winning_count'] or 0)
+        metrics.append({
+            'weekday': django_weekday - 1,
+            'total_pnl': total_pnl,
+            'trade_count': trade_count,
+            'win_rate': (winning_count / trade_count) * 100 if trade_count else 0.0,
+            'average_pnl': total_pnl / trade_count if trade_count else 0.0,
+        })
+    return metrics
+
+
+def compute_trade_metrics(trades_queryset, pnl_field: str, user_tz, daily_data: list[dict]) -> dict:
+    """Agrégats dashboard sur tout le queryset filtré, sans charger les trades."""
+    annotated = trades_queryset.annotate(display_pnl=_display_pnl_expression(pnl_field))
+    stats = annotated.aggregate(
+        decided_count=Count('id', filter=Q(display_pnl__isnull=False)),
+        win_count=Count('id', filter=Q(display_pnl__gt=0)),
+        loss_count=Count('id', filter=Q(display_pnl__lt=0)),
+        sum_wins=Sum('display_pnl', filter=Q(display_pnl__gt=0)),
+        sum_losses=Sum('display_pnl', filter=Q(display_pnl__lt=0)),
+        total_pnl=Sum('display_pnl'),
+        profit_wins=Sum('display_pnl', filter=Q(net_pnl__gt=0, display_pnl__isnull=False)),
+        profit_losses=Sum(
+            'display_pnl',
+            filter=Q(net_pnl__isnull=False, net_pnl__lte=0, display_pnl__isnull=False),
+        ),
+    )
+    decided = int(stats['decided_count'] or 0)
+    win_count = int(stats['win_count'] or 0)
+    loss_count = int(stats['loss_count'] or 0)
+    sum_wins = stats['sum_wins'] or 0
+    sum_losses = stats['sum_losses'] or 0
+    profit_losses = stats['profit_losses'] or 0
+    if profit_losses == 0:
+        profit_factor = 0.0
+    else:
+        profit_factor = abs(float(stats['profit_wins'] or 0) / abs(float(profit_losses)))
+
+    recent_pnls = list(
+        annotated.filter(display_pnl__isnull=False)
+        .order_by('-entered_at', '-id')
+        .values_list('display_pnl', flat=True)[:20]
+    )
+    if len(recent_pnls) < 20:
+        ring_secondary = None
+    else:
+        ring_secondary = (sum(1 for value in recent_pnls if value > 0) / 20) * 100
+
+    current_streak, max_streak = _winning_day_streaks(daily_data)
+    return {
+        'win_rate': (win_count / decided) * 100 if decided else 0.0,
+        'avg_winning_trade': float(sum_wins) / win_count if win_count else 0.0,
+        'avg_losing_trade': float(sum_losses) / loss_count if loss_count else 0.0,
+        'win_rate_ring_secondary': ring_secondary,
+        'win_rate_ring_secondary_mode': 'recent',
+        'decided_count': decided,
+        'total_pnl': float(stats['total_pnl'] or 0),
+        'profit_factor': profit_factor,
+        'current_winning_streak_days': current_streak,
+        'max_winning_streak_days': max_streak,
+        'duration_distribution': _duration_distribution(trades_queryset, pnl_field),
+        'weekday': _weekday_metrics(trades_queryset, pnl_field, user_tz),
+    }
+
+
+def compute_dashboard_summary_payload(
+    request,
+    *,
+    include_lists: bool = True,
+    include_trade_metrics: bool | None = None,
+) -> dict:
+    if include_trade_metrics is None:
+        include_trade_metrics = not _request_disables_trade_metrics(request)
+
     from django.contrib.auth import get_user_model
 
     User = get_user_model()
@@ -186,8 +361,13 @@ def compute_dashboard_summary_payload(request, *, include_lists: bool = True) ->
 
     active_days_count = len(active_dates)
 
-    limited_trades = trades_queryset.select_related('trading_account')[:500]
-    trades_data = ImportedTradeListSerializer(limited_trades, many=True).data if include_lists else []
+    trades_data = []
+    if include_lists:
+        limited_trades = (
+            trades_queryset.select_related('trading_account')
+            .order_by('-entered_at', '-id')[:500]
+        )
+        trades_data = ImportedTradeListSerializer(limited_trades, many=True).data
 
     compliance_stats = None
     strategies_data = []
@@ -282,4 +462,11 @@ def compute_dashboard_summary_payload(request, *, include_lists: bool = True) ->
     }
     if balance_context is not None:
         response_data['balance_context'] = balance_context
+    if include_trade_metrics:
+        response_data['trade_metrics'] = compute_trade_metrics(
+            trades_queryset,
+            _dash_pf,
+            user_tz,
+            daily_data,
+        )
     return response_data

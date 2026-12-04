@@ -27,7 +27,7 @@ class StatsResponseCacheTests(TestCase):
     def test_cache_roundtrip(self):
         params = {'start_date': '2026-01-01', 'end_date': '2026-01-31'}
         key = build_stats_cache_key(42, 'dashboard_summary', params)
-        self.assertIn('stats:v2:dashboard_summary:42:', key)
+        self.assertIn('stats:v3:dashboard_summary:42:', key)
         self.assertIsNone(get_cached_stats_response(42, 'dashboard_summary', params))
         payload = {'count': 1, 'daily_aggregates': []}
         set_cached_stats_response(42, 'dashboard_summary', params, payload)
@@ -203,6 +203,7 @@ class RollupPendingBypassTests(TestCase):
             'end_date': '',
             'position_strategy': '',
             'pnl_display': 'net',
+            'include_trade_metrics': '',
         }
 
     def test_pending_key_bypasses_stale_rollup_and_skips_cache(self):

@@ -65,16 +65,11 @@ import ChartDataLabels from 'chartjs-plugin-datalabels';
 import { Bar as ChartBar } from 'react-chartjs-2';
 import { getChartColors, buildChartTooltipPlugin } from '../utils/chartConfig';
 import { ChartTooltipResetContainer } from '../components/charts/ChartTooltipResetContainer';
-import { parsePnlDisplayMode, getTradeDisplayPnlValue } from '../utils/pnlDisplay';
+import { parsePnlDisplayMode } from '../utils/pnlDisplay';
 import { resolveAccountChartConfig } from '../utils/accountChartConfig';
-import { aggregateDurationDistribution } from '../utils/tradeDurationBuckets';
 import { getWaterfallBarBorder, getWaterfallBarFill } from '../utils/waterfallBarGradient';
 import { WIN_RATE_ROLLING_WINDOW } from '../utils/tradingSampleThresholds';
-import {
-  buildTradeOutcomeSeries,
-  getTradePnlOutcome,
-  resolveWinRateRingSecondary,
-} from '../utils/computeRollingPeakWinRate';
+import { buildTradeOutcomeSeries } from '../utils/computeRollingPeakWinRate';
 import { buildGlobalStatsSparklines } from '../utils/globalStatsSparklines';
 
 // Lazy load heavy chart components for better performance
@@ -253,6 +248,8 @@ const MARKET_CLOCK_TIMEZONES: Array<[string, string]> = [
   ['XTKS', 'Asia/Tokyo'],
 ];
 
+const NO_FILTERED_TRADES: never[] = [];
+
 const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   const { preferences, loading: preferencesLoading } = usePreferences();
   const pnlDisplayMode = parsePnlDisplayMode(preferences.pnl_display);
@@ -310,6 +307,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     endDate: undefined,
     loading: dashboardGateLoading,
     pnlDisplay: pnlDisplayMode,
+    includeTradeMetrics: false,
   });
 
   useDashboardPrefetch({
@@ -321,17 +319,8 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   });
 
   // Extract data from consolidated response
-  const trades = useMemo(() => dashboardData?.trades || [], [dashboardData]);
   const dailyAggregates = useMemo(() => dashboardData?.daily_aggregates || [], [dashboardData]);
-  const strategies = useMemo(() => {
-    const strategiesMap = new Map();
-    if (dashboardData?.strategies) {
-      dashboardData.strategies.forEach((strategy: any) => {
-        strategiesMap.set(strategy.trade, strategy);
-      });
-    }
-    return strategiesMap;
-  }, [dashboardData]);
+  const tradeMetrics = dashboardData?.trade_metrics;
   const isLoading = dashboardLoading && !dashboardData;
   const isRefreshing = dashboardFetching && !!dashboardData;
   const error = dashboardError;
@@ -584,11 +573,6 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   // Strategies are not needed for dashboard display - compliance stats come from consolidated endpoint
   // Removed strategy loading to eliminate hundreds of unnecessary API calls
 
-  // Use trades from dashboard data for sequences calculation
-  // allTradesForSequences is now the same as trades from useDashboardData
-  const allTradesForSequences = useMemo(() => trades, [trades]);
-  const allStrategiesForSequences = useMemo(() => strategies, [strategies]);
-
   // Charger les métriques quotidiennes (MLL)
   useEffect(() => {
     const loadDailyMetrics = async () => {
@@ -694,7 +678,6 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   // Calculer le solde du compte dans le temps avec format { date, pnl, cumulative, mll }
   // Ancré sur opening_balance (début de période) + PnL/transactions de la période
   const accountBalanceData = useMemo(() => {
-    const tz = preferences.timezone;
     const { initialCapital, openingBalance, showMll, mllInitial } = chartConfig;
     const periodStart = selectedPeriod?.start;
 
@@ -808,68 +791,9 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
 
       return prependOpeningAnchor(result);
     }
-    
-    // Fallback: utiliser les trades individuels si les agrégats ne sont pas disponibles
-    const tradesWithDates = trades
-      .map(trade => {
-        const pv = getTradeDisplayPnlValue(trade, pnlDisplayMode);
-        if (pv == null || !trade.entered_at) return null;
-        return {
-          date: trade.trade_day || toIsoCalendarDateInTimezone(trade.entered_at, tz),
-          pnl: pv,
-          enteredAt: new Date(trade.entered_at),
-        };
-      })
-      .filter((row): row is { date: string; pnl: number; enteredAt: Date } => row !== null)
-      .sort((a, b) => a.enteredAt.getTime() - b.enteredAt.getTime());
 
-    // Grouper par date
-    const dailyPnlData: { [date: string]: number } = {};
-    tradesWithDates.forEach(trade => {
-      dailyPnlData[trade.date] = (dailyPnlData[trade.date] || 0) + trade.pnl;
-    });
-
-    // Créer un ensemble de toutes les dates (trades + transactions)
-    const allDates = new Set<string>();
-    Object.keys(dailyPnlData).forEach(date => allDates.add(date));
-    Object.keys(txByDate).forEach(date => allDates.add(date));
-    const sortedDates = Array.from(allDates).sort();
-
-    let cumulativePnl = 0;
-    let cumulativeTransactions = 0;
-    let maxBalanceSeen = Math.max(openingBalance, initialCapital, historicalPeakFromMetrics);
-    
-    const result = sortedDates.map(date => {
-      const dailyPnl = dailyPnlData[date] || 0;
-      const dailyTransaction = txByDate[date] || 0;
-      
-      // Appliquer les transactions AVANT les trades du jour (logique : dépôts/retraits en début de journée)
-      if (dailyTransaction !== 0) {
-        cumulativeTransactions += dailyTransaction;
-      }
-      
-      // Ajouter le PnL du jour (après les transactions)
-      cumulativePnl += dailyPnl;
-
-      const cumulative = openingBalance + cumulativePnl + cumulativeTransactions;
-      
-      // Mettre à jour le solde maximum vu
-      maxBalanceSeen = Math.max(maxBalanceSeen, cumulative);
-      
-      // Calculer le MLL dynamiquement en fonction du solde maximum
-      const mll = calculateMll(cumulative, date, maxBalanceSeen);
-
-      return {
-        date: date, // Format YYYY-MM-DD pour les filtres
-        pnl: dailyPnl,
-        dailyNetTransactions: dailyTransaction,
-        cumulative: cumulative,
-        mll: mll,
-      };
-    });
-
-    return prependOpeningAnchor(result);
-  }, [dailyAggregates, trades, transactionsByDate, dailyMetrics, pnlDisplayMode, preferences.timezone, chartConfig, selectedPeriod?.start]);
+    return [];
+  }, [dailyAggregates, transactionsByDate, dailyMetrics, chartConfig, selectedPeriod?.start]);
 
   // Série affichée (agrégation auto) pour le graphique du solde uniquement.
   const balanceDisplay = useMemo(() => {
@@ -957,10 +881,9 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   }, [accountBalanceData]);
 
 
-  // Répartition par durée : même périmètre et même P/L affiché que le graphique Analytics
   const durationDistribution = useMemo(
-    () => aggregateDurationDistribution(trades, pnlDisplayMode),
-    [trades, pnlDisplayMode]
+    () => tradeMetrics?.duration_distribution ?? [],
+    [tradeMetrics],
   );
 
   // Préparer les données pour le graphique de répartition par durée
@@ -1006,50 +929,9 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
         };
       });
     }
-    
-    // Fallback: utiliser les trades individuels
-    const tz = preferences.timezone;
-    const tradesWithDatesWaterfall = trades
-      .map(trade => {
-        const pv = getTradeDisplayPnlValue(trade, pnlDisplayMode);
-        if (pv == null || !trade.entered_at) return null;
-        return {
-          date: trade.trade_day || toIsoCalendarDateInTimezone(trade.entered_at, tz),
-          pnl: pv,
-          enteredAt: new Date(trade.entered_at),
-        };
-      })
-      .filter((row): row is { date: string; pnl: number; enteredAt: Date } => row !== null)
-      .sort((a, b) => a.enteredAt.getTime() - b.enteredAt.getTime());
 
-    // Grouper par date
-    const dailyData: { [date: string]: number } = {};
-    tradesWithDatesWaterfall.forEach(trade => {
-      dailyData[trade.date] = (dailyData[trade.date] || 0) + trade.pnl;
-    });
-
-    const allDates = new Set<string>(Object.keys(dailyData));
-    Object.keys(txByDate).forEach(date => allDates.add(date));
-    const sortedDates = Array.from(allDates).sort();
-    let cumulativeBalance = 0;
-    
-    return sortedDates.map(date => {
-      const pnlTrading = dailyData[date] || 0;
-      const dailyNetTransactions = txByDate[date] || 0;
-      const dailyTotalVariation = pnlTrading + dailyNetTransactions;
-      cumulativeBalance += dailyTotalVariation;
-
-      return {
-        dateKey: date,
-        pnlTrading,
-        dailyNetTransactions,
-        dailyTotalVariation,
-        cumulative: cumulativeBalance,
-        is_positive: dailyTotalVariation >= 0,
-        hasTradingData: Object.prototype.hasOwnProperty.call(dailyData, date),
-      };
-    });
-  }, [dailyAggregates, trades, transactionsByDate, pnlDisplayMode, preferences.timezone]);
+    return [];
+  }, [dailyAggregates, transactionsByDate]);
 
   // Série affichée (agrégation auto) pour le graphique uniquement — waterfallStats reste sur waterfallData journalier.
   const waterfallDisplay = useMemo(() => {
@@ -1262,40 +1144,19 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     };
   }, [waterfallData]);
 
-  const weekdayPerformanceData = useWeekdayPerformance(trades, t, pnlDisplayMode);
+  const weekdayPerformanceData = useWeekdayPerformance(tradeMetrics?.weekday, t);
 
-  // Calculer les métriques de trading pour les jauges circulaires
   const tradingMetrics = useMemo(() => {
-    if (trades.length === 0) return null;
-
-    const winningTrades = trades.filter((t) => getTradePnlOutcome(t, pnlDisplayMode) === 'win');
-    const losingTrades = trades.filter((t) => getTradePnlOutcome(t, pnlDisplayMode) === 'loss');
-
-    const totalTrades = trades.filter((t) => getTradePnlOutcome(t, pnlDisplayMode) != null).length;
-    const winRate = totalTrades > 0 ? (winningTrades.length / totalTrades) * 100 : 0;
-    
-    const avgWinningTrade = winningTrades.length > 0
-      ? winningTrades.reduce((sum, t) => sum + (getTradeDisplayPnlValue(t, pnlDisplayMode) ?? 0), 0) / winningTrades.length
-      : 0;
-    
-    const avgLosingTrade = losingTrades.length > 0
-      ? losingTrades.reduce((sum, t) => sum + (getTradeDisplayPnlValue(t, pnlDisplayMode) ?? 0), 0) / losingTrades.length
-      : 0;
-
-    const winRateRing = resolveWinRateRingSecondary(
-      trades,
-      pnlDisplayMode,
-      selectedPeriod?.preset,
-    );
-
+    if (!tradeMetrics || tradeMetrics.decided_count === 0) return null;
     return {
-      winRate,
-      avgWinningTrade,
-      avgLosingTrade,
-      winRateRingSecondary: winRateRing.value,
-      winRateRingSecondaryMode: winRateRing.mode,
+      winRate: tradeMetrics.win_rate,
+      avgWinningTrade: tradeMetrics.avg_winning_trade,
+      avgLosingTrade: tradeMetrics.avg_losing_trade,
+      winRateRingSecondary: tradeMetrics.win_rate_ring_secondary,
+      winRateRingSecondaryMode: tradeMetrics.win_rate_ring_secondary_mode,
     };
-  }, [trades, pnlDisplayMode, selectedPeriod?.preset]);
+  }, [tradeMetrics]);
+
 
   const recentOutcomeSeries = useMemo(
     () => buildTradeOutcomeSeries(dashboardData?.recent_trades ?? [], pnlDisplayMode),
@@ -1352,204 +1213,14 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
 
   // Calculer les statistiques supplémentaires pour les cartes
   const additionalStats = useMemo(() => {
-    // Utiliser les trades complets (sans filtres date) pour les séquences
-    // Si allTradesForSequences est vide, utiliser les trades filtrés (fallback)
-    const tradesForSequences = allTradesForSequences.length > 0 ? allTradesForSequences : trades;
-    // Utiliser allStrategiesForSequences seulement si on a des trades complets
-    const strategiesForSequences = (allTradesForSequences.length > 0 && allStrategiesForSequences.size > 0) 
-      ? allStrategiesForSequences 
-      : strategies;
-    
-    // Vérifier qu'on a au moins des trades pour calculer les statistiques
-    if (trades.length === 0 && tradesForSequences.length === 0) return null;
-
-    const totalTrades = trades.filter(t => t.is_profitable !== null).length;
-    const winningTrades = trades.filter(t => t.is_profitable === true && getTradeDisplayPnlValue(t, pnlDisplayMode) != null);
-    const losingTrades = trades.filter(t => t.is_profitable === false && getTradeDisplayPnlValue(t, pnlDisplayMode) != null);
-    
-    const totalPnl = trades.reduce((sum, t) => sum + (getTradeDisplayPnlValue(t, pnlDisplayMode) ?? 0), 0);
-    const totalWinnings = winningTrades.reduce((sum, t) => sum + (getTradeDisplayPnlValue(t, pnlDisplayMode) ?? 0), 0);
-    const totalLosses = losingTrades.reduce((sum, t) => sum + (getTradeDisplayPnlValue(t, pnlDisplayMode) ?? 0), 0);
-    
-    const profitFactor = totalLosses !== 0 ? Math.abs(totalWinnings / Math.abs(totalLosses)) : 0;
-    
-    // Calculer les frais totaux (fees + commissions)
-    const totalFees = trades.reduce((sum, t) => {
-      const fees = t.fees ? parseFloat(t.fees) : 0;
-      const commissions = t.commissions ? parseFloat(t.commissions) : 0;
-      return sum + fees + commissions;
-    }, 0);
-
-    // Calculer les séquences consécutives avec/sans respect de la stratégie
-    // Utiliser tradesForSequences et strategiesForSequences (sans filtres date si disponibles)
-    // pour calculer les séquences globales du compte
-    // 1. Séquences de trades consécutifs
-    let maxConsecutiveTradesRespected = 0;
-    let maxConsecutiveTradesNotRespected = 0;
-    let currentConsecutiveTradesRespected = 0;
-    let currentConsecutiveTradesNotRespected = 0;
-
-    // 2. Séquences de jours consécutifs
-    let maxConsecutiveDaysRespected = 0;
-    let maxConsecutiveDaysNotRespected = 0;
-    let currentConsecutiveDaysRespected = 0;
-    let currentConsecutiveDaysNotRespected = 0;
-    
-    const sortedTradesForSequences = [...tradesForSequences].sort((a, b) => {
-      const dateA = a.entered_at ? new Date(a.entered_at).getTime() : 0;
-      const dateB = b.entered_at ? new Date(b.entered_at).getTime() : 0;
-      return dateA - dateB;
-    });
-
-    // Calculer les séquences de trades consécutifs
-    sortedTradesForSequences.forEach(trade => {
-      const strategy = strategiesForSequences.get(trade.id);
-      const isRespected = strategy?.strategy_respected;
-
-      if (isRespected === true) {
-        currentConsecutiveTradesRespected++;
-        currentConsecutiveTradesNotRespected = 0;
-        maxConsecutiveTradesRespected = Math.max(maxConsecutiveTradesRespected, currentConsecutiveTradesRespected);
-      } else if (isRespected === false) {
-        currentConsecutiveTradesNotRespected++;
-        currentConsecutiveTradesRespected = 0;
-        maxConsecutiveTradesNotRespected = Math.max(maxConsecutiveTradesNotRespected, currentConsecutiveTradesNotRespected);
-      } else {
-        // Si strategy_respected est null ou undefined (pas de stratégie), réinitialiser les compteurs
-        // pour ne compter que les séquences de trades avec stratégie définie
-        currentConsecutiveTradesRespected = 0;
-        currentConsecutiveTradesNotRespected = 0;
-      }
-    });
-
-    // Calculer les séquences de jours consécutifs
-    // Grouper les trades par jour
-    const tradesByDay = new Map<string, typeof sortedTradesForSequences>();
-    sortedTradesForSequences.forEach(trade => {
-      if (trade.trade_day || trade.entered_at) {
-        const dateStr = trade.trade_day || trade.entered_at;
-        if (dateStr) {
-          const date = new Date(dateStr);
-          const dayKey = date.toISOString().split('T')[0]; // Format YYYY-MM-DD
-          if (!tradesByDay.has(dayKey)) {
-            tradesByDay.set(dayKey, []);
-          }
-          tradesByDay.get(dayKey)!.push(trade);
-        }
-      }
-    });
-
-    // Trier les jours par date (seulement les jours avec trades)
-    // La consécutivité est basée sur les jours avec trades, pas sur les jours calendaires
-    // Deux jours avec trades sont consécutifs s'il n'y a pas d'autre jour avec trades entre eux
-    // Puisque la liste est triée et ne contient que les jours avec trades,
-    // chaque jour dans cette liste est automatiquement consécutif au précédent
-    const sortedDays = Array.from(tradesByDay.keys()).sort();
-    
-    // Parcourir les jours avec trades dans l'ordre chronologique
-    sortedDays.forEach((dayKey) => {
-      const dayTrades = tradesByDay.get(dayKey)!;
-      
-      // Vérifier si tous les trades du jour ont une stratégie
-      const tradesWithStrategy = dayTrades.filter(trade => {
-        const strategy = strategiesForSequences.get(trade.id);
-        return strategy?.strategy_respected !== null && strategy?.strategy_respected !== undefined;
-      });
-
-      // Si aucun trade du jour n'a de stratégie, réinitialiser les compteurs
-      if (tradesWithStrategy.length === 0) {
-        currentConsecutiveDaysRespected = 0;
-        currentConsecutiveDaysNotRespected = 0;
-        return;
-      }
-
-      // Vérifier si tous les trades du jour respectent la stratégie
-      const allRespected = tradesWithStrategy.every(trade => {
-        const strategy = strategiesForSequences.get(trade.id);
-        return strategy?.strategy_respected === true;
-      });
-
-      // Vérifier s'il y a au moins un trade qui ne respecte pas la stratégie
-      const hasNotRespected = tradesWithStrategy.some(trade => {
-        const strategy = strategiesForSequences.get(trade.id);
-        return strategy?.strategy_respected === false;
-      });
-
-      // Si tous les trades du jour respectent la stratégie, incrémenter le compteur de jours consécutifs
-      if (allRespected && tradesWithStrategy.length === dayTrades.length) {
-        // Tous les trades du jour ont une stratégie et tous respectent
-        currentConsecutiveDaysRespected++;
-        currentConsecutiveDaysNotRespected = 0;
-        maxConsecutiveDaysRespected = Math.max(maxConsecutiveDaysRespected, currentConsecutiveDaysRespected);
-      } else if (hasNotRespected && tradesWithStrategy.length === dayTrades.length) {
-        // Au moins un trade ne respecte pas la stratégie (inclut partiel et 100% non respecté)
-        // Un jour avec respect partiel = jour de non-respect
-        currentConsecutiveDaysNotRespected++;
-        currentConsecutiveDaysRespected = 0;
-        maxConsecutiveDaysNotRespected = Math.max(maxConsecutiveDaysNotRespected, currentConsecutiveDaysNotRespected);
-      } else {
-        // Certains trades sans stratégie renseignée
-        currentConsecutiveDaysRespected = 0;
-        currentConsecutiveDaysNotRespected = 0;
-      }
-    });
-
-    // Calculer la série en cours de jours consécutifs avec P/L positif
-    // Cette série compte depuis le jour le plus récent jusqu'à trouver une perte
-    let currentWinningStreakDays = 0;
-    let maxWinningStreakDays = 0;
-    let tempWinningStreak = 0;
-    
-    if (sortedDays.length > 0) {
-      // Trier les jours par date (du plus récent au plus ancien)
-      const sortedDaysReverse = [...sortedDays].sort().reverse();
-      
-      // Compter les jours consécutifs avec P/L positif depuis le plus récent
-      for (const dayKey of sortedDaysReverse) {
-        const dayTrades = tradesByDay.get(dayKey)!;
-        const dayPnl = dayTrades.reduce((sum, t) => sum + (getTradeDisplayPnlValue(t, pnlDisplayMode) ?? 0), 0);
-        
-        if (dayPnl > 0) {
-          currentWinningStreakDays++;
-        } else {
-          // Dès qu'on trouve une perte ou un break-even, on s'arrête
-          break;
-        }
-      }
-      
-      // Calculer le record maximum de jours consécutifs avec P/L positif
-      for (const dayKey of sortedDays) {
-        const dayTrades = tradesByDay.get(dayKey)!;
-        const dayPnl = dayTrades.reduce((sum, t) => sum + (getTradeDisplayPnlValue(t, pnlDisplayMode) ?? 0), 0);
-        
-        if (dayPnl > 0) {
-          tempWinningStreak++;
-          maxWinningStreakDays = Math.max(maxWinningStreakDays, tempWinningStreak);
-        } else {
-          tempWinningStreak = 0;
-        }
-      }
-    }
-    
+    if (!tradeMetrics) return null;
     return {
-      totalTrades,
-      totalPnl,
-      profitFactor,
-      totalFees,
-      winningTrades: winningTrades.length,
-      losingTrades: losingTrades.length,
-      maxConsecutiveTradesRespected,
-      maxConsecutiveTradesNotRespected,
-      maxConsecutiveDaysRespected,
-      maxConsecutiveDaysNotRespected,
-      currentConsecutiveTradesRespected,
-      currentConsecutiveTradesNotRespected,
-      currentConsecutiveDaysRespected,
-      currentConsecutiveDaysNotRespected,
-      currentWinningStreakDays,
-      maxWinningStreakDays,
+      totalPnl: tradeMetrics.total_pnl,
+      profitFactor: tradeMetrics.profit_factor,
+      currentWinningStreakDays: tradeMetrics.current_winning_streak_days,
+      maxWinningStreakDays: tradeMetrics.max_winning_streak_days,
     };
-  }, [trades, strategies, allTradesForSequences, allStrategiesForSequences, pnlDisplayMode]);
+  }, [tradeMetrics]);
 
   /** Records discipline (12 mois) : API consolidée, selon le filtre compte (un compte ou tous les actifs). */
   const disciplineBestStreakDays = useMemo(() => {
@@ -1574,10 +1245,12 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     ...accountIndicators
   } = useAccountIndicators({
     selectedAccount,
-    filteredTrades: trades,
+    filteredTrades: NO_FILTERED_TRADES,
     filteredBalanceData: accountBalanceData,
     activeDays: activitySummary?.active_days ?? dashboardData?.active_days,
-    totalTradesOverride: activitySummary?.total_positions ?? null,
+    totalTradesOverride:
+      activitySummary?.total_positions
+      ?? dailyAggregates.reduce((sum, day) => sum + (day.trade_count || 0), 0),
     pnlDisplay: pnlDisplayMode,
     timezone: preferences.timezone,
   });
