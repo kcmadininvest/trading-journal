@@ -272,7 +272,7 @@ const AnalyticsPage: React.FC = () => {
     enabled: !accountLoading,
     placeholderData: keepPreviousData,
   });
-  const trades = tradesData ?? [];
+  const trades = useMemo(() => tradesData ?? [], [tradesData]);
 
   useEffect(() => {
     if (tradesError) {
