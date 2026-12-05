@@ -338,13 +338,9 @@ const BehaviorPage: React.FC = () => {
     useConvertedPnl,
   ]);
 
-  const isLoading =
-    accountLoading ||
-    bundleLoading ||
-    (accountId == null && financialAggregation.fxLoading);
-
+  const bundleReady = Boolean(statisticsData && analyticsData);
   const { isInitialLoading, isRefreshing } = combineQueryLoadingStates([
-    { isLoading, isFetching: false, data: !isLoading },
+    { isLoading: accountLoading && !bundleReady, isFetching: false, data: null },
     { isLoading: bundleLoading, isFetching: bundleFetching, data: statisticsData && analyticsData },
   ]);
 

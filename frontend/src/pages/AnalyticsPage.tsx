@@ -235,7 +235,7 @@ const AnalyticsPage: React.FC = () => {
   );
 
   const {
-    data: trades = [],
+    data: tradesData,
     isLoading: tradesLoading,
     isFetching: tradesFetching,
     error: tradesError,
@@ -272,6 +272,7 @@ const AnalyticsPage: React.FC = () => {
     enabled: !accountLoading,
     placeholderData: keepPreviousData,
   });
+  const trades = tradesData ?? [];
 
   useEffect(() => {
     if (tradesError) {
@@ -1502,8 +1503,8 @@ const AnalyticsPage: React.FC = () => {
   ];
 
   const { isInitialLoading, isRefreshing } = combineQueryLoadingStates([
-    { isLoading: accountLoading, isFetching: false, data: !accountLoading },
-    { isLoading: tradesLoading, isFetching: tradesFetching, data: trades },
+    { isLoading: accountLoading && statisticsData == null, isFetching: false, data: null },
+    { isLoading: tradesLoading, isFetching: tradesFetching, data: tradesData ?? null },
     { isLoading: statisticsLoading, isFetching: statisticsFetching, data: statisticsData },
   ]);
 

@@ -141,8 +141,13 @@ function StatisticsPage() {
     return currency?.symbol || '';
   }, [selectedAccount, currencies]);
 
+  const bundleReady = Boolean(statisticsData && analyticsData);
   const { isInitialLoading, isRefreshing } = combineQueryLoadingStates([
-    { isLoading: preferencesLoading || accountLoading || accountsLoading, isFetching: false, data: !preferencesLoading && !accountLoading && !accountsLoading },
+    {
+      isLoading: (preferencesLoading || accountLoading || accountsLoading) && !bundleReady,
+      isFetching: false,
+      data: null,
+    },
     { isLoading: bundleLoading, isFetching: bundleFetching, data: statisticsData && analyticsData },
   ]);
   const hasError = bundleError;

@@ -5,6 +5,7 @@ import { ImportTradesModal } from '../components/trades/ImportTradesModal';
 import { User } from '../services/auth';
 import { calendarService as marketCalendarService, MarketHoliday, MarketTodaySnapshot } from '../services/calendar';
 import { useDashboardData, useDashboardActivitySummary } from '../hooks/useDashboardData';
+import { combineQueryLoadingStates } from '../hooks/useQueryLoadingState';
 import { useDashboardPrefetch } from '../hooks/useDashboardPrefetch';
 import { useGlobalAllAccountsActivity } from '../hooks/useGlobalAllAccountsActivity';
 import { tradingAccountsService, AccountDailyMetric } from '../services/tradingAccounts';
@@ -321,8 +322,18 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   // Extract data from consolidated response
   const dailyAggregates = useMemo(() => dashboardData?.daily_aggregates || [], [dashboardData]);
   const tradeMetrics = dashboardData?.trade_metrics;
-  const isLoading = dashboardLoading && !dashboardData;
-  const isRefreshing = dashboardFetching && !!dashboardData;
+  const { isInitialLoading, isRefreshing } = combineQueryLoadingStates([
+    {
+      isLoading: dashboardGateLoading && !dashboardData,
+      isFetching: false,
+      data: null,
+    },
+    {
+      isLoading: dashboardLoading,
+      isFetching: dashboardFetching,
+      data: dashboardData,
+    },
+  ]);
   const error = dashboardError;
   const [currencies, setCurrencies] = useState<Currency[]>([]);
   const [globalStrategyStats, setGlobalStrategyStats] = useState<any>(null);
@@ -1324,7 +1335,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
         currencySymbol={periodCurrencySymbol}
         pnlCurrencyMode={accountId ? 'single' : globalPnlCurrencyMode}
         hideMoney={hideWeekdayChartMoneyValues}
-        loading={dashboardLoading && !dashboardData}
+        loading={isInitialLoading}
         singleAccountSelected={accountId != null}
         outcomeSeries={recentOutcomeSeries}
         pnlDisplayMode={pnlDisplayMode}
@@ -1341,12 +1352,10 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
       )}
 
       {/* Graphiques */}
-      {isLoading ? (
-        <div className="flex items-center justify-center h-64">
-          <div className="text-center">
-            <div className="mx-auto mb-4 h-12 w-12 animate-spin rounded-full border-2 border-gray-200 border-t-sky-500 dark:border-gray-700 dark:border-t-sky-400" />
-            <p className="text-gray-500 dark:text-gray-400">{t('dashboard:loading')}</p>
-          </div>
+      {isInitialLoading ? (
+        <div className="mt-3 grid grid-cols-1 gap-6 xl:grid-cols-2">
+          <div className="min-h-80 animate-pulse rounded-lg border border-gray-200 bg-gray-100 dark:border-gray-700 dark:bg-gray-700/50" />
+          <div className="min-h-80 animate-pulse rounded-lg border border-gray-200 bg-gray-100 dark:border-gray-700 dark:bg-gray-700/50" />
         </div>
       ) : (
         <div className={clsx('mt-3 flex flex-col gap-6', isRefreshing && 'opacity-70 transition-opacity')}>
@@ -2219,7 +2228,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
         </div>
       )}
 
-      {!isLoading && accountBalanceData.length === 0 && !durationDistribution.some(d => d.total > 0) && waterfallData.length === 0 && weekdayPerformanceData.length === 0 && !tradingMetrics && (
+      {!isInitialLoading && !error && accountBalanceData.length === 0 && !durationDistribution.some(d => d.total > 0) && waterfallData.length === 0 && weekdayPerformanceData.length === 0 && !tradingMetrics && (
         <DashboardPanel padding="large" className="text-center text-gray-500 dark:text-gray-400">
           <p>{t('dashboard:noDataForPeriod')}</p>
         </DashboardPanel>
