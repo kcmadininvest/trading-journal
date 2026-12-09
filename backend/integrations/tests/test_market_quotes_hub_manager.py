@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from django.test import SimpleTestCase, override_settings
 
 from integrations.market_quotes_hub_manager import MarketQuotesHubManager
+from integrations.topstepx_client import TopStepXApiError
 
 
 @override_settings(
@@ -60,3 +61,52 @@ class MarketQuotesHubManagerBackoffTests(SimpleTestCase):
 
         mock_runner.stop.assert_called_once_with(reason='idle_ttl')
         self.assertNotIn(self.user.id, self.manager._users)
+
+    @patch('integrations.market_quotes_hub_manager.time.sleep')
+    @patch('integrations.market_quotes_hub_manager.save_snapshot')
+    @patch('integrations.market_quotes_hub_manager.clear_session_token')
+    @patch('integrations.market_quotes_hub_manager.get_rtc_session_token_for_hub', return_value='token')
+    @patch('integrations.market_quotes_hub_manager.get_user_quotes_integration')
+    @patch('integrations.market_quotes_hub_manager.user_has_quotes_credentials', return_value=True)
+    @patch('integrations.market_quotes_hub_manager.get_user_model')
+    @patch.object(MarketQuotesHubManager, '_run_hub_cycle_with_token')
+    def test_logout_reauthenticates_before_next_market_hub(
+        self,
+        mock_cycle,
+        mock_get_user_model,
+        _mock_credentials,
+        mock_integration,
+        mock_token,
+        mock_clear,
+        _mock_save,
+        _mock_sleep,
+    ) -> None:
+        mock_get_user_model.return_value.objects.get.return_value = self.user
+        integration = MagicMock()
+        mock_integration.return_value = integration
+        order: list[str] = []
+
+        def _token(_integration) -> str:
+            order.append('auth')
+            return 'token'
+
+        def _cycle(_user, _token, *, integration) -> None:
+            order.append('hub')
+            if order.count('hub') == 1:
+                raise TopStepXApiError(
+                    'Session TopStep révoquée (GatewayLogout).',
+                    error_code='session_expired',
+                )
+            self.manager._stop.set()
+
+        def _clear(_integration) -> None:
+            order.append('clear')
+
+        mock_token.side_effect = _token
+        mock_cycle.side_effect = _cycle
+        mock_clear.side_effect = _clear
+        self.manager._users[self.user.id] = MagicMock()
+
+        self.manager._run_user_hub(self.user.id)
+
+        self.assertEqual(order, ['auth', 'hub', 'clear', 'auth', 'hub'])

@@ -14,7 +14,11 @@ from django.core.management.base import BaseCommand, CommandError
 from integrations.market_quotes_config import ResolvedMarketContract, resolve_market_quote_contracts
 from integrations.topstepx_client import TopStepXApiClient, TopStepXApiError
 from integrations.topstepx_auth import get_ephemeral_login_token, get_topstepx_integration
-from integrations.topstepx_market_hub import TopStepXMarketHubRunner, login_quotes_session_for_user
+from integrations.topstepx_market_hub import (
+    TopStepXMarketHubRunner,
+    is_market_data_replaced_signal,
+    login_quotes_session_for_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +99,10 @@ class DiagnosticMarketHubRunner(TopStepXMarketHubRunner):
                 cid: str = contract_id,
             ) -> None:
                 err = getattr(completion, 'error', None)
-                if err:
+                if is_market_data_replaced_signal(completion):
+                    self._report.subscribe_errors.append((cid, 'MarketDataSessionReplaced'))
+                    self._mark_market_data_replaced()
+                elif err:
                     self._report.subscribe_errors.append((cid, str(err)))
                 else:
                     self._report.subscribe_acks.append(cid)

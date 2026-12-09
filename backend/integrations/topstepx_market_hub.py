@@ -60,6 +60,89 @@ def extract_gateway_quote_payload(*args: Any) -> tuple[dict[str, Any] | None, st
     return None, None
 
 
+MARKET_DATA_SESSION_REPLACED = 4
+_CONNECTION_LIMIT_BACKOFF_SECONDS = 120
+_MARKET_DATA_REPLACE_RECONNECT_SECONDS = 1
+
+
+def _compact_signal_text(value: str) -> str:
+    return value.lower().replace('_', '').replace(' ', '')
+
+
+def _named_signal(value: str, *needles: str) -> bool:
+    compact = _compact_signal_text(value)
+    return any(needle in compact for needle in needles)
+
+
+def is_market_data_replaced_signal(value: Any) -> bool:
+    """Vrai si le hub signale GatewayMarketDataReplaced / MarketDataSessionReplaced = 4."""
+    if isinstance(value, bool) or value is None:
+        return False
+    if isinstance(value, int):
+        return value == MARKET_DATA_SESSION_REPLACED
+    if isinstance(value, str):
+        if value.strip() == str(MARKET_DATA_SESSION_REPLACED):
+            return True
+        return _named_signal(
+            value,
+            'marketdatasessionreplaced',
+            'gatewaymarketdatareplaced',
+        )
+    if isinstance(value, dict):
+        code = value.get('errorCode', value.get('error_code'))
+        if code == MARKET_DATA_SESSION_REPLACED or code == str(MARKET_DATA_SESSION_REPLACED):
+            return True
+        blob = ' '.join(
+            str(value.get(key) or '')
+            for key in ('error', 'errorMessage', 'message', 'name')
+        )
+        return _named_signal(
+            blob,
+            'marketdatasessionreplaced',
+            'gatewaymarketdatareplaced',
+        )
+    result = getattr(value, 'result', None)
+    error = getattr(value, 'error', None)
+    if isinstance(result, (int, str, dict)) and is_market_data_replaced_signal(result):
+        return True
+    if isinstance(error, (int, str, dict)) and is_market_data_replaced_signal(error):
+        return True
+    return False
+
+
+def is_gateway_logout_signal(value: Any) -> bool:
+    """Vrai si le hub signale GatewayLogout (session révoquée)."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return False
+    if isinstance(value, str):
+        return _named_signal(value, 'gatewaylogout')
+    if isinstance(value, dict):
+        blob = ' '.join(
+            str(value.get(key) or '')
+            for key in ('error', 'errorMessage', 'message', 'reason')
+        )
+        return _named_signal(blob, 'gatewaylogout')
+    error = getattr(value, 'error', None)
+    if isinstance(error, (str, dict)) and is_gateway_logout_signal(error):
+        return True
+    return False
+
+
+def is_connection_limit_error(exc: BaseException) -> bool:
+    """HTTP 429 : plafond de connexions Market Hub ouvertes pour l'utilisateur."""
+    if getattr(exc, 'code', None) == 429:
+        return True
+    text = str(exc)
+    if '429' not in text:
+        return False
+    lowered = text.lower()
+    return (
+        'too many requests' in lowered
+        or 'http/1.1 429' in lowered
+        or 'http 429' in lowered
+    )
+
+
 class TopStepXMarketHubRunner:
     """Maintient une connexion Market Hub et met à jour le cache des quotes."""
 
@@ -97,11 +180,25 @@ class TopStepXMarketHubRunner:
         self._reconnect_attempt = 0
         self._subscribe_timer: threading.Timer | None = None
         self._connected_event = threading.Event()
+        self._wakeup = threading.Event()
         self._connected_at: float | None = None
+        self._signal_lock = threading.Lock()
+        self._accept_market_replace = True
+        self._market_data_replaced = False
+        self._session_revoked = False
 
     def _resolve_access_token(self) -> str:
+        """Réutilise le jeton de la session en cours.
+
+        GatewayMarketDataReplaced ne réauthentifie pas. Un jeton absent
+        (cycle neuf) passe par token_factory. GatewayLogout vide le jeton
+        et sort du cycle pour forcer un loginKey avant toute reconnexion.
+        """
+        if self.auth_token:
+            return self.auth_token
         if self._token_factory is not None:
-            return self._token_factory()
+            self.auth_token = self._token_factory()
+            return self.auth_token
         return self.auth_token
 
     def _mark_integration_connected(self) -> None:
@@ -170,21 +267,65 @@ class TopStepXMarketHubRunner:
         """Attend le callback on_open (start SignalR est asynchrone)."""
         if self._hub_is_connected():
             return True
-        return self._connected_event.wait(self._handshake_timeout_seconds())
+        if self._stop_event.is_set():
+            return False
+        deadline = time.monotonic() + self._handshake_timeout_seconds()
+        while not self._stop_event.is_set():
+            if self._hub_is_connected() or self._connected_event.is_set():
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._wakeup.wait(min(0.25, remaining))
+            self._wakeup.clear()
+        return self._hub_is_connected()
 
     def _subscribe_interval_seconds(self) -> float:
         interval_ms = int(getattr(settings, 'MARKET_QUOTES_HUB_SUBSCRIBE_INTERVAL_MS', 50))
         return max(0.0, interval_ms / 1000.0)
+
+    def _on_subscribe_completion(self, completion: Any, *, contract_id: str) -> None:
+        if is_gateway_logout_signal(completion):
+            self._mark_session_revoked()
+            return
+        if is_market_data_replaced_signal(completion):
+            logger.warning(
+                'SubscribeContractQuotes MarketDataSessionReplaced user_id=%s contract=%s',
+                self.user_id,
+                contract_id,
+            )
+            self._mark_market_data_replaced()
+            return
+        error_text = getattr(completion, 'error', None)
+        if error_text:
+            logger.warning(
+                'SubscribeContractQuotes erreur user_id=%s contract=%s: %s',
+                self.user_id,
+                contract_id,
+                error_text,
+            )
 
     def _subscribe_all_contracts(self) -> None:
         if not self._hub_is_connected():
             return
         interval = self._subscribe_interval_seconds()
         for index, contract in enumerate(self.contracts):
+            if (
+                self._stop_event.is_set()
+                or self._market_data_replaced
+                or self._session_revoked
+            ):
+                return
             if index > 0 and interval > 0:
                 time.sleep(interval)
             try:
-                self._hub.send('SubscribeContractQuotes', [contract.contract_id])
+                self._hub.send(
+                    'SubscribeContractQuotes',
+                    [contract.contract_id],
+                    on_invocation=lambda completion, cid=contract.contract_id: (
+                        self._on_subscribe_completion(completion, contract_id=cid)
+                    ),
+                )
                 logger.info(
                     'SubscribeContractQuotes %s user_id=%s',
                     contract.contract_id,
@@ -197,11 +338,58 @@ class TopStepXMarketHubRunner:
                     self.user_id,
                 )
 
+    def _mark_market_data_replaced(self) -> None:
+        """Autre session API : le flux s'arrête, la session reste ouverte."""
+        with self._signal_lock:
+            if not self._accept_market_replace or self._session_revoked:
+                return
+            first = not self._market_data_replaced
+            self._market_data_replaced = True
+        if first:
+            logger.warning(
+                'Market Hub GatewayMarketDataReplaced user_id=%s — '
+                'session conservée, nouvelle connexion Market Hub',
+                self.user_id,
+            )
+        self._wakeup.set()
+
+    def _take_market_data_replaced(self) -> bool:
+        """Consomme le signal de la connexion courante et ignore les suivants."""
+        with self._signal_lock:
+            self._accept_market_replace = False
+            replaced = self._market_data_replaced
+            self._market_data_replaced = False
+            return replaced
+
+    def _mark_session_revoked(self) -> None:
+        """GatewayLogout : ne plus réutiliser ce jeton."""
+        if not self._session_revoked:
+            logger.warning(
+                'Market Hub GatewayLogout user_id=%s — '
+                'session révoquée, réauthentification requise',
+                self.user_id,
+            )
+        self._session_revoked = True
+        self.auth_token = ''
+        self._wakeup.set()
+
+    def _on_market_data_replaced(self, *_args: Any) -> None:
+        self._mark_market_data_replaced()
+
+    def _on_gateway_logout(self, *_args: Any) -> None:
+        self._mark_session_revoked()
+
     def _on_hub_error(self, error: Any) -> None:
         invocation_id = getattr(error, 'invocation_id', None)
         error_text = getattr(error, 'error', None)
         if not error_text:
             error_text = str(error) if error else ''
+        if is_gateway_logout_signal(error) or is_gateway_logout_signal(error_text):
+            self._mark_session_revoked()
+            return
+        if is_market_data_replaced_signal(error) or is_market_data_replaced_signal(error_text):
+            self._mark_market_data_replaced()
+            return
         if error_text:
             logger.warning(
                 'Market Hub erreur SignalR user_id=%s invocationId=%s: %s',
@@ -217,6 +405,7 @@ class TopStepXMarketHubRunner:
             self.user_id,
             self._rate_limit_count,
         )
+        self._wakeup.set()
         if self._rate_limit_count >= 3:
             logger.warning(
                 'Market Hub TopStepX arrêt après rate limit répété user_id=%s',
@@ -229,6 +418,10 @@ class TopStepXMarketHubRunner:
         error_text: str | None,
         allow_reconnect: bool | None,
     ) -> None:
+        if is_gateway_logout_signal(error_text):
+            self._mark_session_revoked()
+        elif is_market_data_replaced_signal(error_text):
+            self._mark_market_data_replaced()
         logger.warning(
             'Market Hub CloseMessage TopStep user_id=%s error=%s allowReconnect=%s',
             self.user_id,
@@ -262,6 +455,8 @@ class TopStepXMarketHubRunner:
             .build()
         )
         hub.on('GatewayQuote', self._on_gateway_quote)
+        hub.on('GatewayMarketDataReplaced', self._on_market_data_replaced)
+        hub.on('GatewayLogout', self._on_gateway_logout)
         hub.on_open(self._on_open)
         hub.on_close(self._on_close)
         hub.on_error(self._on_hub_error)
@@ -310,9 +505,14 @@ class TopStepXMarketHubRunner:
         update_quote_in_snapshot(quote, self.user_id)
 
     def _on_open(self) -> None:
+        with self._signal_lock:
+            # Jette un signal arrivé pendant la fermeture de la connexion précédente.
+            self._market_data_replaced = False
+            self._accept_market_replace = True
         self._connected_at = time.monotonic()
         logger.info('Market Hub TopStepX connecté user_id=%s', self.user_id)
         self._connected_event.set()
+        self._wakeup.set()
         self._rate_limit_count = 0
         self._reconnect_attempt = 0
         self._mark_integration_connected()
@@ -333,8 +533,8 @@ class TopStepXMarketHubRunner:
         if duration_ms is not None and duration_ms < 2000:
             logger.warning(
                 'Market Hub session courte user_id=%s — vérifiez qu’un seul worker '
-                'market-quotes tourne (ps aux | grep run_market_quotes_hub) et que la '
-                'plateforme TopStep n’est pas ouverte en parallèle (une session RTC).',
+                'market-quotes tourne et fermez les connexions Market Hub inutilisées '
+                '(plafond par utilisateur, HTTP 429).',
                 self.user_id,
             )
         self._connected_event.clear()
@@ -353,53 +553,86 @@ class TopStepXMarketHubRunner:
         index = min(self._reconnect_attempt, len(intervals) - 1)
         return int(intervals[index])
 
+    def _force_close_socket(self, hub: Any) -> None:
+        """Ferme le socket même si le handshake a échoué (close() signalrcore no-op)."""
+        transport = getattr(hub, 'transport', None)
+        client = getattr(transport, '_client', None) if transport is not None else None
+        if client is None:
+            return
+        sock = getattr(client, 'sock', None)
+        if sock is None:
+            return
+        try:
+            sock.close()
+        except Exception:
+            logger.exception(
+                'Fermeture socket Market Hub user_id=%s',
+                self.user_id,
+            )
+        client.sock = None
+
     def _dispose_hub(self) -> None:
         self._cancel_subscribe_timer()
-        if self._hub is None:
+        with self._signal_lock:
+            self._accept_market_replace = False
+        hub = self._hub
+        if hub is None:
             return
+        self._hub = None
         try:
             for contract in self.contracts:
                 try:
-                    self._hub.send('UnsubscribeContractQuotes', [contract.contract_id])
+                    hub.send('UnsubscribeContractQuotes', [contract.contract_id])
                 except Exception:
                     pass
-            self._hub.stop()
+            hub.stop()
         except Exception:
             logger.exception('Erreur fermeture Market Hub user_id=%s', self.user_id)
-        self._hub = None
+        finally:
+            self._force_close_socket(hub)
+
+    def _raise_hub_start_error(self, exc: Exception) -> None:
+        if isinstance(exc, TopStepXApiError):
+            raise exc
+        message = str(exc)
+        if (isinstance(exc, HTTPError) and exc.code == 401) or (
+            not isinstance(exc, HTTPError) and '401' in message
+        ):
+            logger.warning(
+                'Market Hub handshake 401 user_id=%s',
+                self.user_id,
+            )
+            raise TopStepXApiError(
+                'Session TopStep expirée ou invalide (Market Hub).',
+                error_code='session_expired',
+            ) from exc
+        if is_connection_limit_error(exc):
+            logger.warning(
+                'Market Hub limite de connexions (429) user_id=%s',
+                self.user_id,
+            )
+            raise TopStepXApiError(
+                'Limite de connexions Market Hub atteinte (HTTP 429).',
+                error_code='market_hub_rate_limited',
+            ) from exc
+        if isinstance(exc, HTTPError):
+            raise TopStepXApiError(
+                f'Connexion Market Hub TopStepX impossible (HTTP {exc.code}).',
+                error_code='market_hub_start_failed',
+            ) from exc
+        raise exc
 
     def _start_hub_once(self) -> None:
         self._connected_event.clear()
         self._hub = self._build_hub()
         try:
             started = self._hub.start()
-        except HTTPError as exc:
-            if exc.code == 401:
-                logger.warning(
-                    'Market Hub negotiate 401 user_id=%s',
-                    self.user_id,
-                )
-                raise TopStepXApiError(
-                    'Session TopStep expirée ou invalide (Market Hub).',
-                    error_code='session_expired',
-                ) from exc
-            raise TopStepXApiError(
-                f'Connexion Market Hub TopStepX impossible (HTTP {exc.code}).',
-                error_code='market_hub_start_failed',
-            ) from exc
         except Exception as exc:
-            if '401' in str(exc):
-                logger.warning(
-                    'Market Hub handshake 401 user_id=%s',
-                    self.user_id,
-                )
-                raise TopStepXApiError(
-                    'Session TopStep expirée ou invalide (Market Hub).',
-                    error_code='session_expired',
-                ) from exc
-            raise
+            self._dispose_hub()
+            self._raise_hub_start_error(exc)
         if not started:
             logger.warning('Market Hub TopStepX start() a échoué user_id=%s', self.user_id)
+            self._dispose_hub()
             raise TopStepXApiError(
                 'Connexion Market Hub TopStepX impossible.',
                 error_code='market_hub_start_failed',
@@ -424,7 +657,23 @@ class TopStepXMarketHubRunner:
         save_snapshot(initial, self.user_id)
 
         while not self._stop_event.is_set():
-            self._start_hub_once()
+            if self._session_revoked:
+                self._dispose_hub()
+                raise TopStepXApiError(
+                    'Session TopStep révoquée (GatewayLogout).',
+                    error_code='session_expired',
+                )
+            try:
+                self._start_hub_once()
+            except TopStepXApiError as exc:
+                if exc.error_code != 'market_hub_rate_limited':
+                    raise
+                self._on_rate_limited()
+                if self._stop_event.is_set() or self._wait_before_reconnect(
+                    minimum=_CONNECTION_LIMIT_BACKOFF_SECONDS,
+                ):
+                    break
+                continue
             if not self._wait_for_hub_connection():
                 if self._stop_event.is_set():
                     break
@@ -434,29 +683,56 @@ class TopStepXMarketHubRunner:
                     self._handshake_timeout_seconds(),
                 )
             else:
-                while not self._stop_event.is_set() and self._hub_is_connected():
-                    time.sleep(1)
+                while (
+                    not self._stop_event.is_set()
+                    and not self._market_data_replaced
+                    and not self._session_revoked
+                    and self._hub_is_connected()
+                ):
+                    self._wakeup.wait(1)
+                    self._wakeup.clear()
                 if self._stop_event.is_set():
                     break
+            if self._session_revoked:
+                self._dispose_hub()
+                raise TopStepXApiError(
+                    'Session TopStep révoquée (GatewayLogout).',
+                    error_code='session_expired',
+                )
+            replaced = self._take_market_data_replaced()
             self._dispose_hub()
-            delay = self._reconnect_delay_seconds()
-            self._reconnect_attempt += 1
-            logger.info(
-                'Market Hub reconnexion user_id=%s dans %ss (tentative %s)',
-                self.user_id,
-                delay,
-                self._reconnect_attempt,
-            )
-            if self._stop_event.wait(delay):
+            if self._stop_event.is_set():
+                break
+            if replaced:
+                logger.info(
+                    'Market Hub nouvelle connexion après remplacement user_id=%s',
+                    self.user_id,
+                )
+                if self._stop_event.wait(_MARKET_DATA_REPLACE_RECONNECT_SECONDS):
+                    break
+                continue
+            if self._wait_before_reconnect():
                 break
 
         self._dispose_hub()
+
+    def _wait_before_reconnect(self, *, minimum: int = 0) -> bool:
+        delay = max(self._reconnect_delay_seconds(), minimum)
+        self._reconnect_attempt += 1
+        logger.info(
+            'Market Hub reconnexion user_id=%s dans %ss (tentative %s)',
+            self.user_id,
+            delay,
+            self._reconnect_attempt,
+        )
+        return self._stop_event.wait(delay)
 
     def stop(self, *, reason: str = 'unknown') -> None:
         logger.info('Arrêt Market Hub user_id=%s raison=%s', self.user_id, reason)
         set_rate_limited_callback(None)
         set_hub_close_message_callback(None)
         self._stop_event.set()
+        self._wakeup.set()
         self._dispose_hub()
         snapshot = load_snapshot(self.user_id)
         snapshot['connected'] = False

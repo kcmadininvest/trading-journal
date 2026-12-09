@@ -104,6 +104,13 @@ class SignalrcorePatchesTests(SimpleTestCase):
         self.assertEqual(options['transport'], HttpTransportType.web_sockets)
         self.assertNotIn('access_token_factory', options)
         mock_builder.with_automatic_reconnect.assert_not_called()
+        event_names = [
+            call.args[0]
+            for call in mock_builder.build.return_value.on.call_args_list
+        ]
+        self.assertIn('GatewayQuote', event_names)
+        self.assertIn('GatewayMarketDataReplaced', event_names)
+        self.assertIn('GatewayLogout', event_names)
 
     def test_rate_limited_stops_runner_after_three_hits(self) -> None:
         from integrations.market_quotes_config import ResolvedMarketContract

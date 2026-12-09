@@ -167,10 +167,12 @@ def get_valid_session_token(integration: UserApiIntegration) -> str:
 
 def get_rtc_session_token_for_hub(integration: UserApiIntegration) -> str:
     """
-    Jeton pour le Market Hub RTC.
+    Jeton pour ouvrir un cycle Market Hub.
 
-    Un loginKey frais est requis : validate_session / jeton cache REST suffit
-    pour sync et replay mais pas pour le streaming GatewayQuote (coupure ~150 ms).
+    Appelé au début d'un cycle et après GatewayLogout (le cycle suivant
+    réauthentifie avant de rouvrir le hub). Une reconnexion déclenchée par
+    GatewayMarketDataReplaced réutilise le jeton déjà émis : la session reste
+    ouverte.
     """
     secrets = _secrets_or_raise(integration)
     username = integration.external_username
